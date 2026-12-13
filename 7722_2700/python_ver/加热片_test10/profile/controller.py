@@ -13,6 +13,7 @@ class DriveController:
     def __init__(self, cfg, *, pid_tracking=False):
         self.cfg = cfg
         self.pid_tracking = pid_tracking
+        self.fine_tolerance_rel = None
         self.slew_v_s = cfg.pid_power_slew_v_s if pid_tracking else cfg.power_slew_v_s
         self.tolerance_rel = cfg.pid_power_tolerance_rel if pid_tracking else cfg.power_tolerance_rel
         self.timeout = cfg.pid_power_timeout if pid_tracking else cfg.power_timeout
@@ -67,12 +68,18 @@ class DriveController:
                     self.voltage = max(0., min(cfg.max_voltage, v_cap))
                 return self.voltage
         at_ceiling = (step.value >= safe_ceiling - tolerance and bound_power >= max(0., safe_ceiling - tolerance))
-        if measured_power > 0 and (lower_bound <= measured_power <= control_target + tolerance or at_ceiling):
+        within = measured_power > 0 and (lower_bound <= measured_power <= control_target + tolerance or at_ceiling)
+        if within:
             self.outside_since = None
-            return self.voltage
-        if self.outside_since is None:
+            # Use a finer adjustment threshold only. The configured fault timeout
+            # and the power/voltage/current limits still use the original criteria.
+            if self.fine_tolerance_rel is None or at_ceiling:
+                return self.voltage
+            if abs(measured_power-control_target) <= power_tolerance(control_target, self.fine_tolerance_rel):
+                return self.voltage
+        elif self.outside_since is None:
             self.outside_since = now
-        if now-self.outside_since >= self.timeout:
+        if self.outside_since is not None and now-self.outside_since >= self.timeout:
             if self.pid_tracking:
                 raise RuntimeError(f'交流PID实测功率持续未跟上目标：实测 {measured_power:.3f} W，目标 {step.value:.3f} W')
             raise RuntimeError('功率目标持续未达到：请检查负载、最大电压/电流及驱动方案')

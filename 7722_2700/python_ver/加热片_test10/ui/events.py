@@ -119,7 +119,7 @@ class EventsMixin:
                         self.pid_tune_status.set(value['message'])
                     text = value['message']
                     if value['active'] and '请求未执行' not in text:
-                        mode_name = {'pid': '交流PID', 'mpc': '预测控温(MPC)', 'mpc_pi': '预测+PI'}.get(
+                        mode_name = {'pid': '交流PID', 'mpc': '预测控温(MPC)', 'mpc_pi': '预测+PI', 'fine_pi': '精细PI', 'neural_pi': '神经+PI'}.get(
                             value.get('control_mode', 'pid'), '交流PID'
                         )
                         phase = value.get('phase')
@@ -127,6 +127,8 @@ class EventsMixin:
                             mode_name += f'({phase})'
                         text = (f"{mode_name}：目标 {value['settings']['target_k']:g} K；"
                                 f"当前 {value['temperature_k']:.3f} K；功率目标 {value['output_w']:.3f} W")
+                    if value.get('neural_trim_w') is not None and '请求未执行' not in text:
+                        text += f"；NN {value['neural_trim_w']:+.3f} W"
                     self.pid_status.set(text)
                     if value['active']:
                         if '请求未执行' not in value['message']:

@@ -1,0 +1,106 @@
+"""Causal three-sample cold-head predictor for small, repeatable thermal disturbances."""
+from collections import deque
+import math
+import numpy as np
+
+from temperature_pid import TemperaturePID
+
+
+class RippleNet:
+    """8 temperature increments -> 24 frozen tanh units -> online ridge readout.
+
+    Score each pending prediction BEFORE adding its label to the training set.
+    All state is local to this hold. No pretrained weights or future power required.
+    """
+    horizon = 3
+    scale_k = .025
+
+    def __init__(self):
+        rng = np.random.default_rng(103)
+        self.weights = rng.normal(0., .32, (8, 24))
+        self.bias = rng.normal(0., .25, 24)
+        self.samples = deque(maxlen=9)
+        self.pending = deque()
+        self.training = deque(maxlen=96)
+        self.errors = deque(maxlen=24)
+        self.prediction = None
+        self.enabled = False
+        self.rmse = self.baseline = self.mean_rmse = None
+
+    def observe(self, temperature):
+        self.samples.append(temperature)
+        if len(self.samples) < self.samples.maxlen:
+            return
+        if len(self.pending) == self.horizon:
+            features, origin, predicted, average = self.pending.popleft()
+            actual = temperature - origin
+            if predicted is not None:
+                self.errors.append(((actual - predicted)**2, actual**2, (temperature-average)**2))
+            self.training.append((features, actual))
+
+        increments = np.diff(self.samples) / self.scale_k
+        hidden = np.tanh(increments @ self.weights + self.bias)
+        if len(self.training) >= 20:
+            inputs, labels = zip(*self.training)
+            X = np.asarray(inputs)
+            beta = np.linalg.solve(X.T @ X + np.eye(X.shape[1]), X.T @ labels)
+            self.prediction = float(hidden @ beta)
+            if not math.isfinite(self.prediction):
+                raise FloatingPointError('non-finite neural prediction')
+        self.pending.append((hidden, temperature, self.prediction, float(np.mean(self.samples))))
+        if len(self.errors) == self.errors.maxlen:
+            self.rmse, self.baseline, self.mean_rmse = map(float, np.sqrt(np.mean(self.errors, axis=0)))
+            self.enabled = (.008 <= self.baseline <= .065 and self.rmse < .8 * self.baseline
+                            and self.rmse < .8 * self.mean_rmse
+                            and self.rmse < .025 and abs(self.prediction) <= .09)
+
+
+class NeuralHoldPI(TemperaturePID):
+    """Steady-state PI plus a bounded forecast correction. Positive power cools."""
+    fine_tolerance = .003
+
+    def __init__(self, settings, initial_power, *, compensate=True):
+        super().__init__(settings, initial_power)
+        self.compensate = compensate  # Offline ablation keeps PI and all limits identical.
+        self.reset_history()
+
+    def reset_history(self):
+        self.net = RippleNet()
+        self.recent = deque(maxlen=5)
+        self.trim_w = 0.
+        self.base_w = self.output
+        self.fine = False
+
+    def retune(self, settings):
+        super().retune(settings)
+        self.reset_history()
+
+    def update(self, temperature_k, at):
+        if not math.isfinite(temperature_k) or not math.isfinite(at):
+            raise ValueError('神经稳温温度或采样时间无效')
+        if self.last_at is not None and at <= self.last_at:
+            return self.output
+        dt = None if self.last_at is None else at - self.last_at
+        # This hold is designed for the measured ~2.65 s cadence. Clear learned
+        # phase on pauses, large disturbances, or a change in sampling regime.
+        if (dt is None or not 1.8 <= dt <= 3.4 or
+                abs(temperature_k - self.settings.target_k) > .4):
+            self.reset_history()
+            if dt is not None and dt > 3.4:
+                self.last_at = None
+            self.base_w = super().update(temperature_k, at)
+            return self.output
+
+        self.fine = True
+        self.recent.append(temperature_k)
+        self.base_w = super().update(math.fsum(self.recent) / len(self.recent), at)
+        try:
+            self.net.observe(temperature_k)
+        except (FloatingPointError, np.linalg.LinAlgError, OverflowError):
+            self.net = RippleNet()
+        if self.compensate and self.net.enabled:
+            desired = max(-.25, min(.25, 4. * self.net.prediction))
+            trim = max(self.trim_w - .18, min(self.trim_w + .18, desired))
+            self.output = self.clamp(self.base_w + trim)
+        self.trim_w = self.output - self.base_w
+        return self.output

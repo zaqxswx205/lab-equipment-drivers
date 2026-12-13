@@ -12,9 +12,12 @@ AUTO_TEMPERATURE_TRIGGERS = ('temperature_reached', 'time_or_temperature_reached
 TEMPERATURE_TRIGGERS = (*AUTO_TEMPERATURE_TRIGGERS, 'temperature', *LEGACY_TRIGGERS)
 TIME_TRIGGERS = ('time', 'time_or_temperature', 'time_or_temperature_reached')
 SIMC_MODES = ('simc_auto', 'simc')
-TEMP_CONTROL_MODES = ('pid', 'mpc', 'mpc_pi')
+FINE_MODES = ('fine_pi', 'neural_pi')
+PREDICTIVE_MODES = ('mpc', 'mpc_pi', *FINE_MODES)
+TEMP_CONTROL_MODES = ('pid', *PREDICTIVE_MODES)
 MODES = {'keep':'保持当前设置', 'voltage':'恒电压(V)', 'power':'恒功率(W)', 'simc_auto':'SIMC自动整定', 'simc':'SIMC手动整定',
-         'pid':'PID控温', 'mpc':'预测控温(MPC)', 'mpc_pi':'预测+PI控温', 'off':'关闭输出'}
+         'pid':'PID控温', 'mpc':'预测控温(MPC)', 'mpc_pi':'预测+PI控温',
+         'fine_pi':'精细PI（对照）', 'neural_pi':'神经网络+PI（试验）', 'off':'关闭输出'}
 HEATERS = {'keep':'保持当前设置', 'off':'关闭加热', 'power':'设置功率(W)'}
 COMPLETION = {'none':'不判稳', 'manual':'手动结束', 'duration':'持续达标', 'peak_to_peak':'峰峰值判稳'}
 SIMC_FIELDS = ('simc_base_w', 'simc_floor_k', 'simc_window_s')
@@ -201,7 +204,7 @@ def validate(rows,cfg,*,warnings=None):
                     if warnings is not None and (low < settings.min_power or high > settings.max_power):
                         warnings.append(f'第{i}行 PID 接管：第{ac_source}行恒功率设定 {power:g} W，允许偏差对应 '
                                         f'{low:g}–{high:g} W，可能超出 PID 范围 {limits}。')
-                elif row['mode'] in ('mpc', 'mpc_pi') and ac[0] == 'power' and ac[1] > settings.max_power:
+                elif row['mode'] in PREDICTIVE_MODES and ac[0] == 'power' and ac[1] > settings.max_power:
                     if warnings is not None:
                         warnings.append(f'第{i}行 {MODES[row["mode"]]} 接管：第{ac_source}行恒功率 {ac[1]:g} W 高于控温上限 {settings.max_power:g} W，接管后将限幅到 {settings.max_power:g} W。')
                 ac=(row['mode'],target)

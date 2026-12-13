@@ -3,6 +3,7 @@ from dataclasses import asdict, replace
 import math
 
 from profile.model import Profile, Step
+from profile.functional import FINE_MODES, PREDICTIVE_MODES
 from profile.controller import DriveController
 from profile.predictive_control import TemperatureMPC, TemperatureMPCPI
 from profile.sequencer import Sequencer
@@ -29,7 +30,9 @@ class PIDControl:
 
     def snapshot(self, message=''):
         c = self.controller
+        hold = c.pi if self.control_mode == 'neural_pi' and c else None
         return dict(active=self.active, starting=self.pending_start is not None,
+                    neural_trim_w=hold.trim_w if hold else None,
                     control_mode=self.control_mode if self.active else 'pid',
                     phase=getattr(c, 'phase_label', '') if c else '',
                     settings=asdict(self.settings), message=message,
@@ -111,7 +114,7 @@ class PIDControl:
             settings = replace(settings, target_k=target_k)
         settings.validate(s.cfg)
         power = drive.measurement['power']
-        predictive = control_mode in ('mpc', 'mpc_pi')
+        predictive = control_mode in PREDICTIVE_MODES
         if not predictive and not settings.min_power <= power <= settings.max_power:
             # A confirmed startup at a PID limit can reach its power target
             # within tolerance from outside the limit. TemperaturePID clamps its bias.
@@ -126,8 +129,9 @@ class PIDControl:
         init_power = 0. if startup_power == 0 else power
         if control_mode == 'mpc':
             self.controller = TemperatureMPC(settings, init_power, getattr(s, 'thermal_model', None))
-        elif control_mode == 'mpc_pi':
-            self.controller = TemperatureMPCPI(settings, init_power, getattr(s, 'thermal_model', None))
+        elif control_mode in ('mpc_pi', *FINE_MODES):
+            self.controller = TemperatureMPCPI(settings, init_power, getattr(s, 'thermal_model', None),
+                                               control_mode=control_mode)
         else:
             self.controller = TemperaturePID(settings, init_power)
             if bumpless:
@@ -138,6 +142,10 @@ class PIDControl:
         self.update(s.last_round)
         if control_mode == 'mpc':
             start_msg = '预测控温(MPC)已启动。按方案行继续执行。'
+        elif control_mode == 'fine_pi':
+            start_msg = '精细PI对照启动，先由 MPC 接近目标，稳温阶段只记录神经预测。'
+        elif control_mode == 'neural_pi':
+            start_msg = '神经网络+PI 试验启动，先由 MPC 接近目标，稳温阶段在线学习。'
         elif control_mode == 'mpc_pi':
             start_msg = '预测+PI控温已启动。按方案行继续执行。'
         else:
@@ -209,6 +217,11 @@ class PIDControl:
         self.controller.update(reference[2]+273.15, reference[4])
         if self.control_mode == 'mpc':
             prefix = f"预测控温(MPC·{getattr(self.controller, 'phase_label', '预测')})"
+        elif self.control_mode in FINE_MODES:
+            pi = self.controller.pi
+            self.owner.controller.fine_tolerance_rel = pi.fine_tolerance if pi and pi.fine else None
+            name = '神经网络+PI' if self.control_mode == 'neural_pi' else '精细PI对照'
+            prefix = f'{name}({self.controller.phase_label})'
         elif self.control_mode == 'mpc_pi':
             prefix = f"预测+PI控温({getattr(self.controller, 'phase_label', '接近')})"
         else:

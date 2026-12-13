@@ -172,6 +172,14 @@ class PredictiveControlTests(unittest.TestCase):
             root.destroy()
 
     def test_program_and_pid_control_integrate_mpc_and_mpc_pi_from_low_power(self):
+        self.exercise_hold('mpc_pi')
+
+    def test_neural_and_matched_pi_record_real_control_terms(self):
+        for mode in ('fine_pi', 'neural_pi'):
+            with self.subTest(mode=mode):
+                self.exercise_hold(mode)
+
+    def exercise_hold(self, mode):
         cfg = Config(
             power_port='COM6', heater_port='COM5', meter_port='COM4',
             heater_control='power', max_power=65.0, heater_max_power=5.0,
@@ -183,7 +191,7 @@ class PredictiveControlTests(unittest.TestCase):
                  heater_action='keep', heater_w='', stability_mode='none', test_target_k='',
                  temperature_tolerance_k='.1', duration_s='300', window_s='300', peak_to_peak_k='.1',
                  simc_window_s='120', simc_base_w='', simc_floor_k=''),
-            dict(trigger='immediate', seconds='0', temperature='', mode='mpc_pi', value='',
+            dict(trigger='immediate', seconds='0', temperature='', mode=mode, value='',
                  heater_action='power', heater_w='1.0', stability_mode='manual', test_target_k='200',
                  temperature_tolerance_k='.3', duration_s='300', window_s='300', peak_to_peak_k='.1',
                  simc_window_s='120', simc_base_w='', simc_floor_k=''),
@@ -242,14 +250,33 @@ class PredictiveControlTests(unittest.TestCase):
             # Row 0: voltage 10 V
             owner.program.enter(0)
             owner.program.applied = owner.program.done = True
-            # Row 1: mpc_pi takes over even when measured power (3.5 W) < pid_min_power (10 W)
+            # Row 1: the selected mode takes over even when measured power (3.5 W) < pid_min_power (10 W)
             owner.program.enter(1)
             self.assertTrue(owner.pid.active)
-            self.assertEqual(owner.pid.control_mode, 'mpc_pi')
+            self.assertEqual(owner.pid.control_mode, mode)
             snap = owner.pid.snapshot()
-            self.assertEqual(snap['control_mode'], 'mpc_pi')
+            self.assertEqual(snap['control_mode'], mode)
             self.assertEqual(snap['phase'], 'MPC接近')
             self.assertGreaterEqual(owner.pid.step().value, 10.0)
+
+            if mode != 'mpc_pi':
+                import csv
+                import math
+                for i in range(120):
+                    now_box[0] += 2.65
+                    temp = 200. if i < 5 else 200. + .033*math.sin(i*.78)
+                    batch = [(cfg.channels[0],100.,temp-273.15,datetime.now(),now_box[0])]
+                    owner.program.record_test(batch)
+                    owner.pid.update(batch)
+                self.assertEqual(owner.controller.fine_tolerance_rel, .003)
+                with next(Path(tmp).glob('*functional_detail.csv')).open(encoding='utf-8-sig') as f:
+                    logs = list(csv.DictReader(f))
+                last = logs[-1]
+                self.assertEqual(last['control_mode'],mode)
+                self.assertEqual(last['nn_gate_passed'],'True')
+                self.assertAlmostEqual(float(last['pi_base_W'])+float(last['nn_trim_W']),
+                                       float(last['pid_target_W']))
+                self.assertEqual(any(float(r['nn_trim_W'] or 0) for r in logs), mode=='neural_pi')
 
             # Row 2: adjacent keep + heater_w inherits target and keeps controller active
             ctrl_before = owner.pid.controller

@@ -5,7 +5,7 @@ from datetime import datetime
 import math
 from pathlib import Path
 
-from profile.functional import AUTO_TEMPERATURE_TRIGGERS, COMPLETION, HEATERS, MODES, SIMC_MODES, TEMP_CONTROL_MODES, TIME_TRIGGERS
+from profile.functional import AUTO_TEMPERATURE_TRIGGERS, FINE_MODES, COMPLETION, HEATERS, MODES, SIMC_MODES, TEMP_CONTROL_MODES, TIME_TRIGGERS
 from profile.controller import DriveController, power_tolerance
 from profile.model import Step
 from session.manual_power import ManualPower
@@ -277,7 +277,9 @@ class FunctionalProgram:
         self.detail=(Path(self.s.output_dir)/(prefix+'_functional_detail.csv')).open('x',encoding='utf-8-sig',newline='')
         self.summary=(Path(self.s.output_dir)/(prefix+'_functional_summary.csv')).open('x',encoding='utf-8-sig',newline='')
         self.detail_writer=csv.writer(self.detail);self.summary_writer=csv.writer(self.summary)
-        self.detail_writer.writerow(['timestamp','row','target_K','temperature_K','heater_target_W','heater_power_W','ac_power_W','pid_target_W','qualified','kp','ki','kd'])
+        self.detail_writer.writerow(['timestamp','row','target_K','temperature_K','heater_target_W','heater_power_W','ac_power_W','pid_target_W','qualified','kp','ki','kd',
+            'control_mode','phase','control_input_K','nn_delta_3_samples_K','nn_rmse_K','persistence_rmse_K','mean9_rmse_K',
+            'pi_base_W','nn_trim_W','nn_gate_passed','effective_kp','effective_ki'])
         self.summary_writer.writerow(['row','outcome','target_K','heater_target_W','n','span_s','temperature_mean_K','ac_mean_W','ac_min_W','ac_max_W','ac_std_W'])
 
     def record_test(self,samples):
@@ -300,10 +302,20 @@ class FunctionalProgram:
         stable=self.stability.update(at,value,qualified)
         self.open_records()
         settings=s.pid.settings if s.pid.active else None
+        # This row records the power target in effect BEFORE consuming ref.
+        ctrl = s.pid.controller if settings else None
+        mode = s.pid.control_mode if settings else ''
+        pi = getattr(ctrl, 'pi', None)
+        hold = pi if mode in FINE_MODES else None
+        net = hold.net if hold else None
         self.detail_writer.writerow([ref[3].isoformat(),self.index+1,self.target,value,self.heater_target,
             heater.measurement['power'] if heater and heater.measurement else 0.,power,
             s.pid.step().value if settings else '',qualified,
-            settings.kp if settings else '',settings.ki if settings else '',settings.kd if settings else ''])
+            settings.kp if settings else '',settings.ki if settings else '',settings.kd if settings else '',
+            mode, getattr(ctrl, 'phase_label', ''), getattr(ctrl, 'last_temperature', None),
+            net.prediction if net else None, net.rmse if net else None, net.baseline if net else None, net.mean_rmse if net else None,
+            hold.base_w if hold else None, hold.trim_w if hold else None, net.enabled if net else None,
+            pi.settings.kp if pi else None, pi.settings.ki if pi else None])
         self.detail.flush()
         s.emit('performance_stats',f'操作行{self.index+1}：目标{self.target:g}K；当前{value:.4f}K；交流{power if power is not None else "--"}W；连续达标{self.stability.elapsed_s:.1f}s；'+('达标' if qualified else '等待温度/功率达标'))
         if stable or self.manual:

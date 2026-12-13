@@ -10,6 +10,7 @@ from dataclasses import replace
 import math
 
 from temperature_pid import PIDSettings, TemperaturePID
+from .functional import FINE_MODES
 
 
 def simc_pi_from_fit(fit, fallback_settings: PIDSettings) -> tuple[float, float, float, bool]:
@@ -202,6 +203,7 @@ class TemperatureMPCPI:
         thermal_model,
         *,
         allow_undershoot_k: float = 0.35,
+        control_mode: str = 'mpc_pi',
     ):
         self.settings = settings
         self.thermal_model = thermal_model
@@ -218,7 +220,9 @@ class TemperatureMPCPI:
         self.p = 0.0
         self.integral = 0.0
         self.d = 0.0
-        self.control_mode = 'mpc_pi'
+        if control_mode not in ('mpc_pi', *FINE_MODES):
+            raise ValueError('未知稳温模式')
+        self.control_mode = control_mode
         self.phase_label = 'MPC接近'
 
     def retune(self, settings: PIDSettings):
@@ -274,8 +278,14 @@ class TemperatureMPCPI:
             if self.settled_count >= 3:
                 fit = self.thermal_model.last_fit if self.thermal_model is not None else None
                 kp, ki, kd, from_model = simc_pi_from_fit(fit, self.settings)
+                if self.control_mode in FINE_MODES and from_model:
+                    ki = min(.15, 2 * ki)
                 pi_settings = replace(self.settings, kp=kp, ki=ki, kd=kd)
-                pi = TemperaturePID(pi_settings, out)
+                if self.control_mode in FINE_MODES:
+                    from .neural_hold import NeuralHoldPI
+                    pi = NeuralHoldPI(pi_settings, out, compensate=self.control_mode == 'neural_pi')
+                else:
+                    pi = TemperaturePID(pi_settings, out)
                 pi.bias = out - kp * error
                 pi.integral = 0.0
                 pi.p = kp * error
@@ -294,6 +304,12 @@ class TemperatureMPCPI:
             self.output = out
         else:
             out = self.pi.update(temperature_k, at)
+            if self.control_mode == 'fine_pi':
+                self.phase_label = '精细PI对照' if self.pi.fine else 'PI回退'
+            elif self.control_mode == 'neural_pi':
+                self.phase_label = ('NN补偿' if self.pi.net.enabled else
+                                    'PI回退' if not self.pi.fine else
+                                    'NN学习' if self.pi.net.rmse is None else 'PI观测')
             self.output = out
             self.p, self.integral, self.d = self.pi.p, self.pi.integral, self.pi.d
 
