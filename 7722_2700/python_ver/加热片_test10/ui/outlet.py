@@ -13,7 +13,7 @@ from camera_monitor.locations import same_location
 from communication.identity_probe import probe_identity
 from communication.local_broker import USERNAME, installation_password, local_addresses
 from communication.broker_service import BrokerService
-from communication.mqtt_outlet import DEVICE, Settings, connection, device_topics, discover, power_cycle
+from communication.mqtt_outlet import DEVICE, Settings, broker_devices, connection, device_topics, discover, power_cycle
 from ui.constants import BASE
 
 ROLES = {'power_port': '交流驱动 AC', 'heater_port': '加热 DC', 'meter_port': '2700 采集'}
@@ -274,7 +274,9 @@ class OutletMixin:
                         raise ValueError('请先保存以启动此地址的本机 MQTT 服务，再测试连接。')
                     test_button.configure(state='disabled')
                     note.set('正在查询 MQTT 插座…')
-                    known = tuple(self.bindings)
+                    known = set(self.bindings)
+                    if settings.managed:
+                        known.update(broker_devices(self.local_broker))
                     def check():
                         try:
                             ids = discover(settings, credential, known)
@@ -288,6 +290,8 @@ class OutletMixin:
                     return
                 self.apply_mqtt_settings(settings, credential)
                 win.destroy()
+                if self.scan_window_open():
+                    self.scan_outlets()
             except (OSError, ValueError) as exc:
                 note.set(str(exc))
         test_button = ttk.Button(body, text='只读连接测试', command=lambda: apply(True))
@@ -311,6 +315,8 @@ class OutletMixin:
                     recovery.confirmed_binding = False
                 self.render_scan_table()
                 self.broker_error = '服务已手动停止，保存 MQTT 配置可重新启动'
+                if self.scan_window_open():
+                    self.scan_mqtt_hint.set(self.broker_error)
                 server_status.set(self.broker_status())
                 note.set(self.broker_error)
                 stop_button.configure(state='disabled')
@@ -762,7 +768,7 @@ class OutletMixin:
             if win.winfo_exists():
                 button.configure(state='normal')
                 note.set(message)
-        elif kind in ('outlet_list', 'outlet_switched', 'outlet_late_status'):
+        elif kind in ('outlet_watch_status', 'outlet_switched', 'outlet_late_status'):
             self.handle_outlet_scan(kind, value)
         elif kind == 'outlet_assigned':
             self.outlet_assigned(*value)

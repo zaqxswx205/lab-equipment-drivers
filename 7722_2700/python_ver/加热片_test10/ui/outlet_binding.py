@@ -7,7 +7,7 @@ from tkinter import messagebox, ttk
 
 from camera_monitor.locations import describe, region, same_location
 from communication.discovery import DiscoveryJob
-from communication.mqtt_outlet import connection, discover, wait_for_outlets
+from communication.mqtt_outlet import connection, watch_outlets
 from ui.outlet import MODES, ROLES, Recovery
 
 
@@ -43,6 +43,11 @@ class BindingMixin:
         self.scan_advanced_button = ttk.Button(bar, text='高级设置…', command=self.connection_settings)
         self.scan_advanced_button.pack(side='left', padx=3)
         ttk.Button(bar, text='MQTT 配置…', command=self.outlet_settings).pack(side='left', padx=3)
+        mqtt_info = ttk.Frame(bar)
+        mqtt_info.pack(side='left', padx=8, fill='x', expand=True)
+        self.scan_mqtt_hint = tk.StringVar(win)
+        self.outlet_watch_error = ''
+        ttk.Label(mqtt_info, textvariable=self.scan_mqtt_hint, wraplength=580, justify='left').pack(anchor='w')
         pair = ttk.Frame(win, padding=(8, 4))
         pair.pack(fill='x')
         ttk.Label(pair, text='要绑定的插座').pack(side='left')
@@ -92,6 +97,18 @@ class BindingMixin:
         if valid:
             label = ('本次已确认 ' if confirmed else '确认本次绑定 ' if bound else '绑定 ') + f'{device} → {record[0]}'
         can_bind = valid and not confirmed and device in self.refreshed_outlets and self.outlet_states.get(device) == 1
+        conflict = ''
+        if can_bind:
+            try:
+                self.check_pair(device, record, self.bindings.get(device, {}).get('key'))
+            except ValueError as exc:
+                can_bind = False
+                label = '绑定冲突'
+                conflict = str(exc)
+        if getattr(self, 'outlet_watch', None) and hasattr(self, 'scan_mqtt_hint'):
+            hint = conflict or self.outlet_discovery_hint(device, record)
+            if self.scan_mqtt_hint.get() != hint:
+                self.scan_mqtt_hint.set(hint)
         self.pair_button.configure(text=label, state='normal' if can_bind and self.scan_available() else 'disabled')
         target = self.selected_outlet()
         for action, button in self.relay_buttons.items():
@@ -158,7 +175,9 @@ class BindingMixin:
             port = row.get('port','')
             record = self.scan_known.get(port)
             state = self.outlet_states.get(device)
-            label = {1:'已供电', 0:'已关闭'}.get(state, '待MQTT回报' if device in self.outlet_states else '待核实')
+            label = {1:'已供电', 0:'已关闭'}.get(state, '待MQTT回报')
+            if state is None and getattr(self, 'outlet_online', None) is not None:
+                label = '已连接待回报' if device in self.outlet_online else '未连接'
             if row and not self.recoveries.get(device, Recovery()).confirmed_binding:
                 label += ' · 待核对'
             candidate = self.position_candidates.get(device)
@@ -211,32 +230,32 @@ class BindingMixin:
             return
         self.stop_outlet_watch()
         self.refreshed_outlets.clear()
+        self.outlet_states = dict.fromkeys(self.bindings.keys() | self.outlet_states.keys())
+        self.outlet_online = None
+        self.outlet_watch_error = ''
         self.scan_target = None
         self.scan_boot_until = 0
         self.render_scan_table()
-        if not self.broker_available():
-            auto = getattr(self, 'auto_serial_after_outlet', False)
-            self.auto_serial_after_outlet = False
-            if auto:
-                self.start_serial_scan()
-            else:
-                self.set_scan_hint(self.broker_status()+'；无 MQTT 插座的设备可直接点击“刷新串口”。')
-            return
-        if not self.outlet.host:
-            self.auto_serial_after_outlet = False
-            self.set_scan_hint('还未填写 MQTT 服务器。可先识别串口，也可在“MQTT 配置”中填写后刷新插座。')
+        auto = getattr(self, 'auto_serial_after_outlet', False)
+        self.auto_serial_after_outlet = False
+        if not self.broker_available() or not self.outlet.host:
+            self.scan_mqtt_hint.set(self.broker_status() if self.outlet.host else '请先配置 MQTT 服务器。')
+        else:
+            self.scan_mqtt_hint.set('正在连接 MQTT 并查询插座…')
+            watch = self.outlet_watch = threading.Event()
+
+            def report(device, power):
+                self.events.put(('outlet_late_status', (watch, device, power)))
+
+            def health(error, online):
+                self.events.put(('outlet_watch_status', (watch, error, online)))
+
+            threading.Thread(target=watch_outlets, name='wps2-status', daemon=True,
+                             args=(self.outlet, self.outlet_password, tuple(self.outlet_states),
+                                   watch, report, health, self.local_broker)).start()
+        # Serial discovery is independent of the MQTT handshake and its retries.
+        if auto:
             self.start_serial_scan()
-            return
-        self.scanning = True
-        self.set_scan_hint('正在通过 MQTT 查询 WPS2 插座（含已关闭供电的插座）…')
-        settings, password, known, win = self.outlet, self.outlet_password, tuple(self.bindings), self.scan_window
-        def run():
-            try:
-                found, error = discover(settings, password, known), ''
-            except Exception as exc:
-                found, error = {}, str(exc)
-            self.events.put(('outlet_list', (win, found, error)))
-        threading.Thread(target=run, daemon=True).start()
 
     def stop_outlet_watch(self):
         watch = getattr(self, 'outlet_watch', None)
@@ -244,18 +263,31 @@ class BindingMixin:
             watch.set()
             self.outlet_watch = None
 
-    def outlet_discovery_hint(self):
-        pending = [d for d, power in self.outlet_states.items() if power is None]
-        if not pending:
-            return '插座供电状态已更新。选中插座行可操作供电；点击“刷新串口”可核对绑定。'
-        broker = self.local_broker
-        details = []
-        for device in pending:
-            if broker and 'WPS2_'+device not in broker.connected_clients:
-                details.append(f'{device} 尚未连接本机 MQTT 服务器')
-            else:
-                details.append(f'{device} 尚未回报供电状态')
-        return '；'.join(details)+'。窗口会每 5 秒自动查询，收到回报后启用对应按钮。'
+    def outlet_discovery_hint(self, device='', record=None):
+        error = getattr(self, 'outlet_watch_error', '')
+        if error:
+            return f'MQTT 连接失败，5 秒后重试。{error}'
+        online = getattr(self, 'outlet_online', None)
+        ready = len(self.refreshed_outlets)
+        pending = len(self.outlet_states) - ready
+        if not ready and online == set():
+            return '本机 MQTT 未见 WPS2 连接。请核对插座网络、服务器地址和账号密码。每 5 秒重查。'
+        if device:
+            if device not in self.refreshed_outlets:
+                if online is not None and device not in online:
+                    return f'{device} 未连接本机 MQTT，请检查插座网络及 MQTT 配置。每 5 秒重查。'
+                return f'{device} 等待实时供电回报，每 5 秒自动查询。'
+            if self.outlet_states.get(device) == 0:
+                return f'{device} 当前已关闭，供电并识别串口后才可绑定。'
+            if not role_options(record):
+                return f'{device} 已供电，请选中对应的已识别串口行。找不到设备时请刷新串口。'
+            if self.scanning:
+                return f'{device} 已供电，正在识别串口，完成后可绑定。'
+            if self.off_failed:
+                return '电源输出关闭状态未确认，暂时无法绑定。'
+        if not ready and not pending:
+            return 'MQTT 已连接，未发现插座，每 5 秒重查。'
+        return f'MQTT 已回报 {ready} 台，等待 {pending} 台。每 5 秒重查，供电后可选串口绑定。'
 
     def click_scan_cell(self, event):
         tree = self.scan_table
@@ -329,15 +361,26 @@ class BindingMixin:
         threading.Thread(target=run, name='switch-'+device, daemon=False).start()
 
     def handle_outlet_scan(self, kind, value):
-        if kind == 'outlet_late_status':
-            watch, device, power = value
-            if (watch is not self.outlet_watch or self.closing or not self.scan_window_open()
-                    or device not in self.outlet_states or self.outlet_states[device] is not None):
+        if kind in ('outlet_late_status', 'outlet_watch_status'):
+            watch = value[0]
+            if watch is not self.outlet_watch or self.closing or not self.scan_window_open():
                 return
-            self.apply_outlet_readback(device, power)
+            if kind == 'outlet_watch_status':
+                _, error, online = value
+                self.outlet_watch_error = error
+                self.outlet_online = online if self.outlet.managed and not error else None
+            else:
+                _, device, power = value
+                recovery = self.recoveries.get(device)
+                if recovery and recovery.busy:
+                    return
+                if power is None:
+                    self.outlet_states[device] = None
+                    self.refreshed_outlets.discard(device)
+                else:
+                    self.apply_outlet_readback(device, power)
             self.render_scan_table()
             self.update_bind_button()
-            self.set_scan_hint(self.outlet_discovery_hint())
             return
         if kind == 'outlet_switched':
             win, device, desired, error = value
@@ -360,31 +403,6 @@ class BindingMixin:
             self.scan_boot_until = time.monotonic() + 60
             self.start_serial_scan()
             return
-        win, result, error = value
-        self.scanning = False
-        if self.closing or win != self.scan_window or not self.scan_window_open():
-            return
-        if kind == 'outlet_list':
-            self.outlet_states = result
-            self.refreshed_outlets.clear()
-            if not error:
-                for device, state in result.items():
-                    if state in (0, 1):
-                        self.apply_outlet_readback(device, state)
-            self.render_scan_table()
-            pending = [device for device, state in result.items() if state is None]
-            hint = ('插座发现失败：'+error if error else self.outlet_discovery_hint() if result
-                    else '尚未发现插座，请核对插座上的 MQTT 服务器地址后刷新。')
-            self.set_scan_hint(hint)
-            if pending and not error:
-                watch = self.outlet_watch = threading.Event()
-                def report(device, power):
-                    self.events.put(('outlet_late_status', (watch, device, power)))
-                threading.Thread(target=wait_for_outlets, args=(self.outlet, self.outlet_password, pending, watch, report),
-                                 name='wps2-status', daemon=True).start()
-            if getattr(self, 'auto_serial_after_outlet', False):
-                self.auto_serial_after_outlet = False
-                self.start_serial_scan()
 
     def apply_outlet_readback(self, device, power):
         self.outlet_states[device] = power

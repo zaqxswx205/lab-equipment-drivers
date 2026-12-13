@@ -1,4 +1,4 @@
-"""WPS2 v3 single-device MQTT control. All calls run outside the Tk thread."""
+"""WPS2 v3 read-only discovery and single-device MQTT control outside the Tk thread."""
 import json
 import re
 import time
@@ -95,9 +95,14 @@ class Wps2:
         self.wait(result.is_published)
 
     def status(self):
+        # Retry only the read-only query if a QoS 0 request or reply was lost.
         self.reply = None
         self.send({'status': {}})
-        self.wait(lambda: self.reply is not None)
+        try:
+            self.wait(lambda: self.reply is not None, 2)
+        except TimeoutError:
+            self.send({'status': {}})
+            self.wait(lambda: self.reply is not None, 2)
         return self.reply
 
     def subscribe(self, topics):
@@ -137,63 +142,116 @@ def connection(settings, password, device=DEVICE):
         plug.client.disconnect()
 
 
+GROUPS = ('v3/pub/HA/WPS2', 'v3/sub/HA/WPS2')
+STATUS_TOPICS = [group + '/+' for group in GROUPS]
+
+
+def broker_devices(broker):
+    """Client IDs are discovery hints only, never evidence of relay state."""
+    if broker is None:
+        return set()
+    return {client[5:] for client in broker.connected_clients
+            if re.fullmatch(r'WPS2_[0-9A-Fa-f]{6}', client)}
+
+
+def query_status(plug, devices):
+    # Snapshot first: send() may pump messages that add devices to the set.
+    for suffix in ('all', *sorted(devices)):
+        for prefix in GROUPS:
+            plug.command_topic = prefix + '/' + suffix
+            plug.send({'status': {}})
+
+
 def discover(settings, password, known=(), duration=4):
-    """Solicit read-only status on the WPS2 group and listen for per-device replies."""
+    """One-shot read-only check for the MQTT settings dialog."""
     plug = Wps2(settings, password)
-    nearby = hotspot_devices(settings.host) if settings.managed else set()
-    found = dict.fromkeys(nearby)
+    candidates = set(known)
+    if settings.managed:
+        candidates.update(hotspot_devices(settings.host))
+    found = dict.fromkeys(candidates)
+
     def receive(client, userdata, message):
         reading = device_status(message)
         if reading:
             device, power = reading
-            if message.retain:
-                found.setdefault(device, None)
-            else:
+            found.setdefault(device, None)
+            if not message.retain:
                 found[device] = power
+
     plug.client.on_message = receive
     try:
-        topics = [f'v3/{direction}/HA/WPS2' for direction in ('pub', 'sub')]
-        plug.subscribe([topic + '/+' for topic in topics])
+        plug.subscribe(STATUS_TOPICS)
         deadline = time.monotonic() + duration
         while True:
-            for suffix in ('all', *sorted(set(known) | nearby)):
-                for prefix in topics:
-                    plug.command_topic = prefix + '/' + suffix
-                    plug.send({'status': {}})
+            query_status(plug, found)
             until = min(deadline, time.monotonic()+2)
             plug.wait(lambda: time.monotonic() >= until, 3)
             if time.monotonic() >= deadline:
-                break
-        return found
+                return found
     finally:
         plug.client.disconnect()
 
 
-def wait_for_outlets(settings, password, devices, stop, report):
-    """Keep listening for late replies while the configuration window is open."""
-    pending = set(devices)
+def watch_outlets(settings, password, devices, stop, report, health, broker=None, *, interval=5, finished=None):
+    """Keep one subscription open, including when the first query finds no devices."""
+    def done():
+        return stop.is_set() or (finished is not None and finished())
+
+    candidates = set(devices)
+    if settings.managed:
+        candidates.update(hotspot_devices(settings.host))
+    last_seen = {}
+
     def receive(client, userdata, message):
         reading = device_status(message)
-        if not stop.is_set() and not message.retain and reading and reading[0] in pending:
-            pending.remove(reading[0])
-            report(*reading)
+        if not reading or done():
+            return
+        device, power = reading
+        candidates.add(device)
+        if not message.retain:
+            last_seen[device] = time.monotonic()
+            report(device, power)
 
-    while pending and not stop.is_set():
-        plug = Wps2(settings, password)
-        plug.client.on_message = receive
+    while not done():
+        plug = None
         try:
-            plug.subscribe([topic for device in pending for topic in device_topics(device)])
-            while pending and not stop.is_set():
-                for device in sorted(pending):
-                    for topic in device_topics(device):
-                        plug.command_topic = topic
-                        plug.send({'status': {}})
-                until = time.monotonic() + 5
-                plug.wait(lambda: not pending or stop.is_set() or time.monotonic() >= until, 6)
-        except (OSError, ValueError):
-            stop.wait(5)
+            plug = Wps2(settings, password)
+            plug.client.on_message = receive
+            plug.subscribe(STATUS_TOPICS)
+            while not done():
+                online = broker_devices(broker)
+                candidates.update(online)
+                now = time.monotonic()
+                for device in sorted(candidates):
+                    if device not in last_seen or now - last_seen[device] >= 3 * interval:
+                        report(device, None)
+                health('', online)
+                query_status(plug, candidates)
+                until = time.monotonic() + interval
+                plug.wait(lambda: done() or time.monotonic() >= until, interval + 1)
+        except (OSError, ValueError, RuntimeError) as exc:
+            last_seen.clear()
+            for device in sorted(candidates):
+                report(device, None)
+            health(str(exc) or type(exc).__name__, set())
         finally:
-            plug.client.disconnect()
+            if plug:
+                plug.client.disconnect()
+        if not done():
+            stop.wait(interval)
+
+
+def wait_for_outlets(settings, password, devices, stop, report):
+    """Compatibility helper for callers waiting for one fresh reply per device."""
+    pending = set(devices)
+
+    def receive(device, power):
+        if power is not None and device in pending:
+            pending.remove(device)
+            report(device, power)
+
+    watch_outlets(settings, password, pending, stop, receive, lambda *_: None,
+                  finished=lambda: not pending)
 
 
 def power_cycle(connect, report, sleep=time.sleep):
