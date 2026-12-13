@@ -124,9 +124,19 @@ def scan_port(name, profiles, serial_factory=None):
                 if port.write(payload) != len(payload):
                     raise TimeoutError('身份查询发送不完整')
                 response = bytearray()
-                deadline = time.monotonic() + 1.5
+                started = time.monotonic()
+                deadline = started + 1.5
+                retried = False
                 while time.monotonic() < deadline:
                     chunk = port.read(1)
+                    # Some adapters drop the first query after opening. Only retry
+                    # a silent link, never splice two partial identity frames.
+                    if not chunk and not response and not retried and time.monotonic() - started >= .7:
+                        if port.write(payload) != len(payload):
+                            raise TimeoutError('身份查询重试发送不完整')
+                        retried = True
+                        deadline = time.monotonic() + 1.5
+                        continue
                     if chunk in (b'\r', b'\n'):
                         if response:
                             break

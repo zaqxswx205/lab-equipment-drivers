@@ -2,9 +2,45 @@ import queue
 import threading
 import tkinter as tk
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
+from instruments.serial_transport import scan_port
 from ui.scan import ScanMixin
+
+
+class IdentityRetryTest(unittest.TestCase):
+    profile = dict(baud=9600, bits=8, parity='N', stop=1, flow='none')
+
+    def probe(self, initial, reply):
+        port = MagicMock()
+        now = [0.]
+        data = bytearray()
+        def write(payload):
+            self.assertEqual(payload, b'*IDN?\r\n')
+            data.extend(initial if port.write.call_count == 1 else reply)
+            return len(payload)
+        def read(n):
+            now[0] += .001 if data else .1
+            return bytes([data.pop(0)]) if data else b''
+        port.write.side_effect = write
+        port.read.side_effect = read
+        factory = MagicMock()
+        factory.return_value.__enter__.return_value = port
+        with patch('instruments.serial_transport.time.monotonic', side_effect=lambda: now[0]):
+            result = scan_port('COM6', [self.profile], factory)
+        return result, port.write.call_count
+
+    def test_silent_first_query_retries_on_same_port(self):
+        result, count = self.probe(b'', b'ITECH,IT-M7722,123,1.0\r\n')
+        self.assertEqual((result[0], count), ('7722电源', 2))
+
+    def test_partial_identity_never_triggers_retry_or_binding(self):
+        result, count = self.probe(b'ITECH,IT-M7722', b',123,1.0\r')
+        self.assertEqual((result[0], count), ('未识别', 1))
+
+    def test_silent_link_stops_after_one_retry(self):
+        result, count = self.probe(b'', b'')
+        self.assertEqual((result[0], count), ('未识别', 2))
 
 
 class OfflineRetryStatusTest(unittest.TestCase):
