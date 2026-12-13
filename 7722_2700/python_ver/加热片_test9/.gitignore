@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+/session/data/
+/output/
+/tmp/
+/.mqtt_broker_key
+/.mqtt-services/
+/.mqtt-key-*
+/mqtt_outlet.json
