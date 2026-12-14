@@ -97,6 +97,51 @@ def measured_windows(path):
         previous = at
 
 
+def compare_logged_hold(path):
+    """Matched incremental replay around recorded commands, no actuator I/O.
+
+    Keep observed disturbances. Approximate the local response to command
+    changes with a first-order power lag and a delayed thermal integrator.
+    """
+    with Path(path).open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    end = datetime.fromisoformat(rows[-1]['timestamp'])
+    rows = [r for r in rows if (end-datetime.fromisoformat(r['timestamp'])).total_seconds() <= 3300]
+    t = np.array([(datetime.fromisoformat(r['timestamp'])-end).total_seconds() for r in rows])
+    if (t[0] > -3296 or np.any(np.diff(t)<1.8) or np.any(np.diff(t)>3.4)
+            or any(r.get('control_mode') != 'neural_pi' or not r.get('hold_count') or
+                   float(r['target_K']) != 100. or float(r['heater_target_W']) != 0. for r in rows)):
+        raise ValueError('需要55分钟连续的100 K无负载标准采样神经稳温记录')
+    observed = np.array([float(r['temperature_K']) for r in rows])
+    command = np.array([float(r['pid_target_W']) for r in rows])
+    settings = PIDSettings(target_k=100., kp=float(rows[0]['effective_kp']),
+                           ki=float(rows[0]['effective_ki']), min_power=10., max_power=60.)
+
+    def run(center, delay, gain):
+        ctrl = NeuralHoldPI(settings, command[0], compensate=False)
+        ctrl.bias = command[0] - settings.kp*(observed[0]-100.)
+        k = observed.copy()
+        power = np.zeros_like(t)
+        change = trim = 0.
+        for i,dt in enumerate(np.diff(t)):
+            base = ctrl.update(k[i], t[i])
+            if ctrl.net.enabled:
+                signal = ctrl.net.predicted_ripple if center else ctrl.net.forecast
+                trim = max(-.25, trim-.18, min(.25, trim+.18, 4.*signal))
+            else:
+                trim = 0.
+            # Command logged on row i+1 was computed from measurement i.
+            power[i] = .72*(base+trim-command[i+1]) + .28*power[i-1]
+            change = change*np.exp(-dt/300.) - gain*dt*(power[i-delay] if i>=delay else 0.)
+            k[i+1] += change
+        return np.array([np.ptp(k[(t<=-600*j)&(t>-600*(j+1))])*1000 for j in range(5)])
+
+    for delay, gain in product(range(4), [.0025, .00456, .0065]):
+        before, after = (run(center,delay,gain) for center in (False,True))
+        print('delay, gain, median pp mK (old/new), improved windows',
+              delay, gain, round(np.median(before),2), round(np.median(after),2), sum(after<before))
+
+
 def evaluate(data):
     t, observed, power, target, command = data
     f = forecast_comparison(t, observed)
@@ -126,7 +171,11 @@ if __name__ == "__main__":
     parser.add_argument("detail", type=Path, help="Uninterrupted 100 K functional_detail.csv")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--measured", action="store_true", help="仅统计实测稳温段，每10分钟一组")
+    parser.add_argument("--compare-hold", action="store_true", help="回放原补偿与均温补偿的五组10分钟峰峰值")
     args = parser.parse_args()
+    if args.compare_hold:
+        compare_logged_hold(args.detail)
+        raise SystemExit(0)
     if args.measured:
         windows = list(measured_windows(args.detail))
         if not windows:

@@ -15,6 +15,13 @@ class RippleNet:
     horizon = 3
     scale_k = .025
 
+    @property
+    def predicted_ripple(self):
+        """Forecast relative to the last nine readings (~one 22.5 s cycle)."""
+        if self.forecast is None:
+            return None
+        return self.forecast + (self.samples[-1] - math.fsum(self.samples)/len(self.samples))
+
     def __init__(self):
         rng = np.random.default_rng(103)
         self.weights = rng.normal(0., .32, (8, 24))
@@ -162,7 +169,7 @@ class NeuralHoldPI(TemperaturePID):
             filtered = temperature_k
         self.base_w = super().update(filtered, at)
         if self.compensate and self.net.enabled:
-            desired = max(-.25, min(.25, 4. * self.net.forecast))
+            desired = max(-.25, min(.25, 4. * self.net.predicted_ripple))
             limit = .18 * min(1., dt/self.grid_s) if self.multirate else .18
             trim = max(self.trim_w - limit, min(self.trim_w + limit, desired))
             self.output = self.clamp(self.base_w + trim)
