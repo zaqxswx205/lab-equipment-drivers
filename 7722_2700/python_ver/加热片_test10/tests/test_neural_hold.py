@@ -24,6 +24,14 @@ def ripple(i):
 
 
 class NeuralHoldTests(unittest.TestCase):
+    def test_correction_tracks_future_excursion_independent_of_offset(self):
+        net = RippleNet()
+        self.assertIsNone(net.predicted_ripple)
+        for offset in (0., .5):
+            net.samples.extend([100.+offset]*7+[99.96+offset,100.04+offset])
+            net.forecast = -.03
+            self.assertAlmostEqual(net.predicted_ripple, .01)
+
     def test_forecast_is_scored_before_label_is_trained(self):
         net = RippleNet()
         for i in range(120):

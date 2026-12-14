@@ -283,7 +283,7 @@ class FunctionalProgram:
         self.detail_writer.writerow(['timestamp','row','target_K','temperature_K','heater_target_W','heater_power_W','ac_power_W','pid_target_W','qualified','kp','ki','kd',
             'control_mode','phase','control_input_K','nn_delta_3_samples_K','nn_rmse_K','persistence_rmse_K','mean9_rmse_K',
             'pi_base_W','nn_trim_W','nn_gate_passed','effective_kp','effective_ki',
-            'period_s','combined_delta_K','combined_rmse_K',*HoldStats._fields])
+            'period_s','combined_delta_K','combined_rmse_K',*HoldStats._fields,'predicted_ripple_K'])
         self.summary_writer.writerow(['row','outcome','target_K','heater_target_W','n','span_s','temperature_mean_K','ac_mean_W','ac_min_W','ac_max_W','ac_std_W',
                                       *HoldStats._fields])
 
@@ -327,7 +327,7 @@ class FunctionalProgram:
             hold.base_w if hold else None, hold.trim_w if hold else None, net.enabled if net else None,
             pi.settings.kp if pi else None, pi.settings.ki if pi else None,
             net.period_s if net else None, net.forecast if net else None, net.forecast_rmse if net else None,
-            *(window or (None,)*len(HoldStats._fields))])
+            *(window or (None,)*len(HoldStats._fields)), net.predicted_ripple if net else None])
         self.detail.flush()
         if mode in FINE_MODES:
             stats = f'{ctrl.phase_label}  当前 {value:.4f} K'
