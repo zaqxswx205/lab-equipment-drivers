@@ -59,6 +59,9 @@ class Config:
     channels: list[Channel] = field(default_factory=lambda: [Channel(101), Channel(102)])
     multirate: bool = False
     fast_channel: int = 0  # 0 follows the temperature reference.
+    fast_wait_s: float = .1
+    fast_burst: int = 3
+    guard_period_s: float = 5.
     guard_timeout_s: float = 5.
 
     @property

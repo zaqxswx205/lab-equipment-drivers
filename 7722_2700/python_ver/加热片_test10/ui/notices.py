@@ -4,7 +4,7 @@ from tkinter import messagebox
 
 DEVICE_SOURCES = ('drive', 'heater', 'acquisition')
 RUNTIME_SOURCES = ('runtime', 'performance', 'manual_power', 'profile_save')
-DEDICATED_SOURCES = ('camera', 'outlet')
+DEDICATED_SOURCES = ('sampling_hint', 'camera', 'outlet')
 STATE_SOURCES = DEVICE_SOURCES + RUNTIME_SOURCES + DEDICATED_SOURCES
 
 

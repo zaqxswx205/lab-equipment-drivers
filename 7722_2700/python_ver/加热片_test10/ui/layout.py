@@ -218,16 +218,21 @@ class LayoutMixin:
         self.rollback_button=ttk.Button(stage_buttons,text='回退到所选阶段',command=self.rollback_stage,state='disabled')
         self.rollback_button.pack(side='left',padx=(5,0))
         self.profile_summary = tk.StringVar()
-        if getattr(self, 'no_load_test', False):
-            self.performance_stats.set('无负载试验 · 加热已禁用\n稳温后显示近10分钟峰峰值\n点击“运行驱动方案”开始采集和驱动')
-            if self.cfg.multirate:
-                self.performance_stats.set('多速率试验 · 加热已禁用\n可先点“开始采集”检查各通道间隔')
-                self.scan_cadence = tk.StringVar(value='快速通道和控温参考通道可分别设置')
-                ttk.Label(scheme, textvariable=self.scan_cadence, wraplength=330).pack(fill='x', pady=(0, 4))
-            ttk.Label(scheme, textvariable=self.performance_stats, wraplength=330,
-                      foreground='#105a78').pack(fill='x', pady=(0, 4))
         preview = ttk.Frame(scheme)
         preview.pack(fill='both', expand=True)
+        if getattr(self, 'no_load_test', False):
+            def live_label(variable, **style):
+                label = ttk.Label(scheme, textvariable=variable, wraplength=330, **style)
+                def sync(*_):
+                    if variable.get() and not label.winfo_manager():
+                        label.pack(before=preview, fill='x', pady=(0, 4))
+                    elif not variable.get() and label.winfo_manager():
+                        label.pack_forget()
+                variable.trace_add('write', sync)
+            if self.cfg.multirate:
+                self.scan_cadence = tk.StringVar()
+                live_label(self.scan_cadence)
+            live_label(self.performance_stats, foreground='#105a78')
         self.profile_table = ttk.Treeview(preview, columns=('stage', 'trigger', 'mode', 'value'), show='headings', height=3)
         for key, label, width in zip(self.profile_table['columns'], ('阶段', '触发条件', '驱动方式', '设定值'), (45, 145, 95, 75)):
             self.profile_table.heading(key, text=label)
@@ -245,12 +250,20 @@ class LayoutMixin:
             self.fast_choice = tk.StringVar(value=str(self.cfg.fast_channel or '跟随参考'))
             self.fast_combo = ttk.Combobox(rate_row, textvariable=self.fast_choice, width=11, state='readonly')
             self.fast_combo.pack(side='left', padx=(0, 12))
-            ttk.Label(rate_row, text='非参考通道超时(s)').pack(side='left')
-            timeout = tk.StringVar(value=str(self.cfg.guard_timeout_s))
-            self.variables['guard_timeout_s'] = (timeout, float)
-            self.guard_entry = ttk.Entry(rate_row, textvariable=timeout, width=7)
-            self.guard_entry.pack(side='left', padx=(4, 10))
-            ttk.Label(rate_row, text='参考通道决定控温对象。通道多时先单独采集，驱动期间任一通道超时将停机。').pack(side='left')
+            self.rate_entries = {}
+            for key, label, cls in (
+                    ('fast_wait_s', '快采等待(s)', float),
+                    ('fast_burst', '连续快采次数', int),
+                    ('guard_period_s', '普通通道轮询目标(s)', float),
+                    ('guard_timeout_s', '非参考通道超时(s)', float)):
+                ttk.Label(rate_row, text=label).pack(side='left')
+                value = tk.StringVar(value=str(getattr(self.cfg, key)))
+                self.variables[key] = (value, cls)
+                entry = ttk.Entry(rate_row, textvariable=value, width=7)
+                entry.pack(side='left', padx=(4, 12))
+                self.rate_entries[key] = entry
+                entry.bind('<FocusIn>', lambda _, k=key: self.show_sampling_hint(k))
+                entry.bind('<FocusOut>', lambda _: self.show_sampling_hint())
             self.fast_combo.bind('<<ComboboxSelected>>', lambda _: self.preview_profile())
         shared = ttk.Frame(channel_frame)
         shared.pack(fill='x', pady=(0, 4))
@@ -313,4 +326,6 @@ class LayoutMixin:
         self.preview_profile()
         self.messages = deque(maxlen=600)
         self.bind_status_center()
+        if getattr(self, 'no_load_test', False):
+            self.show_sampling_hint()
         self.refresh_plot_channels()

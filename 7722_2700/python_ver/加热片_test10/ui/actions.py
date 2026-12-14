@@ -345,6 +345,8 @@ class ActionsMixin:
             self.stop_event.clear()
             self.plot_session_id = getattr(self, 'plot_session_id', 0)+1
             self.history = {}
+            if getattr(self, 'no_load_test', False):
+                self.performance_stats.set('')
             self.power_history.clear()
             self.temp_forecast = []
             self.temp_forecast_label = ''
@@ -385,7 +387,8 @@ class ActionsMixin:
                 self.performance_stats.set('')
             self.active_profile = profile
             if getattr(self, 'no_load_test', False):
-                self.performance_stats.set('正在启动无负载试验，等待进入控温阶段…')
+                self.performance_stats.set('')
+                self.report_status('正在启动无负载试验，等待进入控温阶段…')
             self.controls.start_drive(profile)
             if start_pid_drive:
                 self.pid_starting = True
@@ -519,7 +522,8 @@ class ActionsMixin:
             entry.configure(state='readonly' if self.drive_limits_pending else 'normal')
         if hasattr(self, 'fast_combo'):
             self.fast_combo.configure(state='disabled' if state == 'disabled' else 'readonly')
-            self.guard_entry.configure(state=state)
+            for entry in self.rate_entries.values():
+                entry.configure(state=state)
         for combo in self.measurement_combos.values():
             combo.configure(state='disabled' if live or not self.run_finished else 'readonly')
         if hasattr(self,'rollback_button'):

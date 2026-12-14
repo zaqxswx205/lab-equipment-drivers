@@ -10,7 +10,11 @@ class ColdHeadScan:
         self.reference = by_id[cfg.reference_channel]
         self.fast = by_id[cfg.priority_channel]
         self.guards = [c for c in cfg.channels if c not in (self.fast, self.reference)]
-        self.timeout = cfg.guard_timeout_s
+        self.wait = cfg.fast_wait_s
+        self.burst_limit = cfg.fast_burst
+        self.period = min(cfg.guard_period_s, cfg.guard_timeout_s)
+        self.oversized = (self.fast != self.reference and self.period == cfg.guard_timeout_s
+                          and cfg.guard_timeout_s < len(self.guards)*2.7)
         self.channel = self.guards[0] if self.guards else self.reference
         self.last_guard = {}
         self.last_reference = None
@@ -34,19 +38,22 @@ class ColdHeadScan:
             self.burst = 0
             return at
         if self.fast == self.reference and not self.guards:
-            return at + .10
+            return at + self.wait
         self.burst += 1
         next_channel = self.guards[self.index] if self.guards else self.reference
-        # Reserve switching and settling time before each deadline. For large
-        # acquisition-only scans keep the fast burst useful even when driving
-        # is disallowed by the operator's timeout. Never extend that timeout.
-        due = self.last_guard.get(next_channel.channel, at) + self.timeout
-        feasible = self.timeout >= len(self.guards)*(1.8 if self.fast == self.reference else 2.7)
-        guard_ok = not feasible or at + 1.62 < due
-        ref_ok = (self.fast == self.reference or not self.guards or
-                  at-self.last_reference < REFERENCE_MAX_AGE - 2.28)
-        if self.burst < 3 and guard_ok and ref_ok:
-            return at + .10
+        # Wait is added AFTER a successful read. Budget the next read, switching
+        # and settling separately, even when the user requests a long burst.
+        repeat_at = at + self.wait
+        due = self.last_guard.get(next_channel.channel, at) + self.period
+        guard_ok = not self.guards or repeat_at + 1.52 < due
+        # During oversized acquisition-only scans allow one repeat for a
+        # separate fast input. This never changes the supervisor's age limit.
+        if self.oversized and self.burst == 1:
+            guard_ok = True
+        ref_reserve = (2.18 if self.guards else 1.28) if self.fast != self.reference else .45
+        ref_ok = repeat_at + ref_reserve < self.last_reference + REFERENCE_MAX_AGE
+        if self.burst < self.burst_limit and guard_ok and ref_ok:
+            return repeat_at
         self.channel = next_channel
         return at
 

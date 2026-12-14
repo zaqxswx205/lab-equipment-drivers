@@ -43,6 +43,30 @@ def scan_times():
 
 
 class MultirateTests(TestCase):
+    def test_adjustable_burst_and_monitor_deadlines(self):
+        def primed(**options):
+            scan = ColdHeadScan(replace(settings(), **options))
+            scan.advance(.85)
+            scan.advance(1.7)
+            self.assertEqual(scan.channel.channel, 103)
+            return scan
+
+        scan = primed(fast_wait_s=.25, fast_burst=2)
+        self.assertEqual(scan.advance(2.6), 2.85)
+        self.assertEqual(scan.channel.channel, 103)
+        self.assertEqual(scan.advance(3.1), 3.1)
+        self.assertEqual(scan.channel.channel, 101)
+        for options in [dict(fast_burst=1), dict(guard_period_s=3.),
+                        dict(guard_period_s=10., guard_timeout_s=3.), dict(fast_wait_s=2.)]:
+            scan = primed(**options)
+            self.assertEqual(scan.advance(2.6), 2.6)
+            self.assertEqual(scan.channel.channel, 101)
+        for options in [dict(fast_wait_s=-.1), dict(fast_wait_s=3.4),
+                        dict(fast_burst=0), dict(fast_burst=1.5), dict(guard_period_s=0.),
+                        dict(guard_period_s=math.nan), dict(guard_timeout_s=0.)]:
+            with self.assertRaises(ValueError):
+                replace(settings(), **options).validate()
+
     def test_user_selected_fast_channel_and_complete_sweeps(self):
         for ids, selected in [([203],203), ([203,211],211),
                               ([203,101,102,104,105,106,107,108],105),
@@ -181,6 +205,26 @@ class MultirateTests(TestCase):
                 self.assertEqual(len(app.profile_table.get_children()), 4)
                 self.assertEqual(str(app.heater_button['state']), 'disabled')
                 self.assertEqual(str(app.fast_combo['state']), 'readonly')
+                self.assertIn('可先点', app.system_text.get())
+                self.assertEqual(app.scan_cadence.get(), '')
+                self.assertEqual(app.performance_stats.get(), '')
+                app.show_sampling_hint('fast_wait_s')
+                self.assertIn('实际间隔', app.system_text.get())
+                self.assertEqual(app.collect().fast_wait_s, .1)
+                app.variables['fast_burst'][0].set('1.5')
+                with self.assertRaisesRegex(ValueError, '正整数'):
+                    app.collect()
+                values = dict(fast_wait_s=.27, fast_burst=2, guard_period_s=3.9)
+                for name, value in values.items():
+                    entry = app.rate_entries[name]
+                    entry.delete(0, 'end')
+                    entry.insert(0, str(value))
+                app.save()
+                self.assertIn('配置已保存', app.system_text.get())
+                saved = load_config(app.path)
+                for name, value in values.items():
+                    self.assertEqual(getattr(saved, name), value)
+                self.assertEqual(saved.guard_timeout_s, 5.)
                 app.fast_choice.set('101')
                 self.assertEqual(app.collect().priority_channel, 101)
                 self.assertEqual(app.collect().reference_channel, 103)
@@ -188,6 +232,7 @@ class MultirateTests(TestCase):
                 app.run_finished = False
                 app.refresh_run_buttons()
                 self.assertEqual(str(app.fast_combo['state']), 'disabled')
+                self.assertTrue(all(str(e['state']) == 'disabled' for e in app.rate_entries.values()))
                 app.run_finished = True
                 app.refresh_run_buttons()
                 app.history = {103: [(0.,), (.4,), (2.,)], 101: [(0.,), (4.3,)]}
@@ -195,6 +240,15 @@ class MultirateTests(TestCase):
                 self.assertIn('平均 1.00 s', app.scan_cadence.get())
                 self.assertIn('101 4.30 s', app.scan_cadence.get())
                 self.assertIn('102 等待中', app.scan_cadence.get())
+                app.events.put(('performance_stats', '峰峰值 45.0 mK'))
+                app.events.put(('acquisition_done', {'error': ''}))
+                app.events.put(('done', {'error': '', 'off_ok': True}))
+                with patch.object(app, 'retry_outlet_probe'), patch.object(app, 'retry_discovery'), patch.object(app, 'poll_curves'):
+                    app.poll()
+                self.assertEqual(app.scan_cadence.get(), '')
+                self.assertIn('多速率采集已停止', app.system_text.get())
+                self.assertEqual(app.performance_stats.get(), '峰峰值 45.0 mK')
+                self.assertIn('可先点', app.system_text.get())
                 app.fast_choice.set('102')
                 app.table.delete('102')
                 app.update_measurement_options()

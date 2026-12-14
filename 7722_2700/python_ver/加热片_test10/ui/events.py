@@ -91,6 +91,20 @@ class EventsMixin:
         if any(word in str(text) for word in ('失败','错误','越限','无效','失效','故障','未确认')):
             self.report_status(text,'error')
 
+    def show_sampling_hint(self, field=None):
+        if not self.run_finished:
+            return
+        if self.cfg.multirate:
+            text = {
+                'fast_wait_s': '快采等待为连读之间的额外等待秒数，填 0 可立即连读。实际间隔还包括读数和轮询耗时。',
+                'fast_burst': '每轮最多连续读取的次数，包含首次读数。临近其他通道的采集期限时会提前切换。',
+                'guard_period_s': '轮询目标越短，越早切回普通通道。实际间隔受通道数和读数耗时影响，超时保护单独设置。',
+                'guard_timeout_s': '驱动时非参考通道超时将停机。控温参考通道的超时为 3.4 秒。',
+            }.get(field, '多速率试验 · 加热已禁用。快采通道和控温参考通道可分别设置。可先点“开始采集”检查间隔。')
+        else:
+            text = '无负载试验 · 加热已禁用。点击“运行驱动方案”开始采集和驱动，稳温后显示近10分钟峰峰值。'
+        self.report_status(text, source='sampling_hint', record=False)
+
     def update_scan_cadence(self):
         def intervals(channel):
             times = [p[0] for p in list(self.history.get(channel, ()))[-31:]]
@@ -99,8 +113,11 @@ class EventsMixin:
         fast = self.cfg.priority_channel
         ref = intervals(fast)
         if not ref:
-            self.scan_cadence.set(f'等待通道 {fast} 的第 2 次读数…')
+            self.scan_cadence.set('')
+            self.report_status(f'多速率采集中，等待通道 {fast} 的第 2 次读数…', source='sampling_hint', record=False)
             return
+        if not self.scan_cadence.get():
+            self.report_status('多速率试验 · 加热已禁用。驱动期间任一通道超时将停机。', source='sampling_hint', record=False)
         others = [c.channel for c in self.cfg.channels if c.channel != fast]
         gaps = [(max(intervals(c), default=0.), c) for c in others]
         if len(gaps) <= 2:
@@ -238,7 +255,10 @@ class EventsMixin:
                     self.append(value)
                 elif kind == 'performance_stats':
                     if hasattr(self, 'performance_stats'):
+                        first = not self.performance_stats.get()
                         self.performance_stats.set(value)
+                        if first and getattr(self, 'no_load_test', False) and not self.cfg.multirate:
+                            self.report_status('无负载试验 · 加热已禁用。', source='sampling_hint', record=False)
                 elif kind == 'program_test_ready':
                     self.controls.program_test_ready=value['ready']
                     self.controls.program_index=value['index']
@@ -392,11 +412,12 @@ class EventsMixin:
                     self.append(self.heater_readout.get())
                 elif kind == 'acquisition_done':
                     if hasattr(self, 'scan_cadence'):
-                        self.scan_cadence.set('多速率采集已停止')
+                        self.scan_cadence.set('')
                     self.update_reference_readout()
-                    self.acquisition_status.set(value['error'] or '2700采集已停止')
+                    stopped = '多速率采集已停止' if hasattr(self, 'scan_cadence') else '2700采集已停止'
+                    self.acquisition_status.set(value['error'] or stopped)
                     self.acquisition_busy = False
-                    self.append(value['error'] or '2700采集已停止。')
+                    self.append(value['error'] or stopped+'。')
                 elif kind == 'done':
                     self.drive_limits_pending = False
                     self.handle_manual_power(None)
@@ -409,6 +430,10 @@ class EventsMixin:
                     if getattr(self.controls, 'performance', None) and hasattr(self, 'performance_status'):
                         self.performance_status.set(value['error'] or '性能点测试已结束。')
                     self.run_finished = True
+                    if getattr(self, 'no_load_test', False):
+                        if hasattr(self, 'scan_cadence'):
+                            self.scan_cadence.set('')
+                        self.show_sampling_hint()
                     self.acquisition_busy = self.drive_busy = self.heater_busy = False
                     self.active_profile = None
                     self.off_failed = self.off_failed or not value['off_ok']

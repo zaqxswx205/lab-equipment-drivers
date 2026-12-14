@@ -39,7 +39,13 @@ class FormMixin:
                      pid_power_tolerance_rel=self.cfg.pid_power_tolerance_rel,
                      pid_power_timeout=self.cfg.pid_power_timeout)
         for key, (var, cls) in self.variables.items():
-            value = var.get() == 'True' if cls is bool else cls(var.get())
+            try:
+                value = var.get() == 'True' if cls is bool else cls(var.get())
+            except ValueError:
+                if key in getattr(self, 'rate_entries', {}):
+                    raise ValueError('连续快采次数必须是正整数' if key == 'fast_burst'
+                                     else '采集时间请填写以秒为单位的数字') from None
+                raise
             if key == 'heater_control':
                 value = {'恒定电压': 'voltage', '恒定功率': 'power'}[value]
             if key == 'heater_trigger_action':
