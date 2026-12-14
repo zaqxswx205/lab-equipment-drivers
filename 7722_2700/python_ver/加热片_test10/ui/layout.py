@@ -11,13 +11,18 @@ from ui.status_view import StatusView
 
 
 class LayoutMixin:
-    def add_rate_field(self, parent, key, label, width):
+    def add_rate_field(self, parent, key, label, width, *, row=None):
         value = getattr(self.cfg, key)
         var = tk.StringVar(value=str(value))
         self.variables[key] = (var, type(value))
-        ttk.Label(parent, text=label).pack(side='left', padx=(6, 3))
+        caption = ttk.Label(parent, text=label)
         entry = ttk.Entry(parent, textvariable=var, width=width)
-        entry.pack(side='left')
+        if row is None:
+            caption.pack(side='left', padx=(6, 3))
+            entry.pack(side='left')
+        else:
+            caption.grid(row=row, column=0, sticky='w', padx=(0, 8), pady=2)
+            entry.grid(row=row, column=1, sticky='w', pady=2)
         self.rate_entries[key] = entry
         entry.bind('<FocusIn>', lambda _: self.show_sampling_hint(key))
         entry.bind('<FocusOut>', lambda _: self.show_sampling_hint())
@@ -119,6 +124,12 @@ class LayoutMixin:
                 widget.grid(row=i, column=1, sticky='w', pady=2)
             if key in ('heater_max_voltage', 'heater_power'):
                 self.heater_target_entries[key] = widget
+            if self.cfg.multirate and key == 'interval':
+                self.rate_entries = {}
+                for rate_key, caption in (('guard_period_s', '普通通道轮询目标(s)'),
+                                          ('guard_timeout_s', '非参考通道超时(s)')):
+                    self.add_rate_field(tuning, rate_key, caption, 10, row=counts[group])
+                    counts[group] += 1
         self.variables['max_power'][0].trace_add('write', self.sync_pid_max_power)
         self.sync_pid_max_power()
         self.variables['heater_temperature_enabled'] = (tk.StringVar(value=str(self.cfg.heater_temperature_enabled)), bool)
@@ -259,12 +270,6 @@ class LayoutMixin:
         self.profile_table.configure(yscrollcommand=scroll.set)
         channel_frame = ttk.LabelFrame(self.settings_page, text='测温通道', padding=6)
         channel_frame.pack(fill='both', expand=True, padx=10, pady=(8, 0))
-        if self.cfg.multirate:
-            rate_row = ttk.Frame(channel_frame)
-            rate_row.pack(fill='x', pady=(0, 4))
-            self.rate_entries = {}
-            self.add_rate_field(rate_row, 'guard_period_s', '普通通道轮询目标(s)', 7)
-            self.add_rate_field(rate_row, 'guard_timeout_s', '非参考通道超时(s)', 7)
         shared = ttk.Frame(channel_frame)
         shared.pack(fill='x', pady=(0, 4))
         self.measurement_combos = {}
@@ -320,11 +325,11 @@ class LayoutMixin:
                 self.lead_entry = w
             elif key == 'name':
                 self.channel_name_entry = w
-                if self.cfg.multirate:
-                    self.add_rate_field(fields, 'fast_wait_s', '快采等待(s)', 5)
-                    self.add_rate_field(fields, 'fast_burst', '连采次数', 4)
             elif key == 'sensor_curve':
                 w.bind('<<ComboboxSelected>>', self.update_curve_editor)
+        if self.cfg.multirate:
+            self.add_rate_field(fields, 'fast_wait_s', '快采等待(s)', 5)
+            self.add_rate_field(fields, 'fast_burst', '连采次数', 4)
         ttk.Button(fields, text='添加/更新', command=self.add_channel).pack(side='left', padx=6)
         ttk.Button(fields, text='删除所选', command=self.remove_channel).pack(side='left')
         self.table = ttk.Treeview(channel_frame, columns=('channel', 'name', 'sensor_type', 'sensor_curve', 'module', 'wires', 'pair', 'lead', 'min_temperature', 'max_temperature', 'resistance', 'temp'), show='headings', height=3)

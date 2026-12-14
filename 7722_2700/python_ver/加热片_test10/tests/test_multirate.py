@@ -239,10 +239,19 @@ class MultirateTests(TestCase):
                 self.assertFalse(hasattr(app, 'fast_combo'))
                 self.assertEqual(str(app.cold_head_combo['state']), 'readonly')
                 self.assertEqual(app.cold_head_combo.get(), '103')
+                tuning = app.cold_head_combo.master
+                self.assertEqual(tuning.cget('text'), '2700 采集与保护')
+                for key in ('guard_period_s', 'guard_timeout_s'):
+                    self.assertIs(app.rate_entries[key].master, tuning)
+                row = app.lead_entry.master.pack_slaves()
+                upper = next(i for i, w in enumerate(row)
+                             if str(w.cget('textvariable')) == str(app.channel_vars['max_temperature']))
+                self.assertIs(row[upper+2], app.rate_entries['fast_wait_s'])
+                self.assertIs(row[upper+4], app.rate_entries['fast_burst'])
+                self.assertEqual(row[upper+5].cget('text'), '添加/更新')
                 def check_fast(state):
                     for key in ('fast_wait_s', 'fast_burst'):
                         entry = app.rate_entries[key]
-                        self.assertIs(entry.master, app.channel_combo.master)
                         self.assertEqual(str(entry['state']), state)
                 app.channel_combo.set('101')
                 check_fast('disabled')
