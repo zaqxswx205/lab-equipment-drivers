@@ -87,7 +87,7 @@ class OutletMixin:
         self.local_broker = None
         self.broker_error = ''
         self.outlet = Settings(managed=True)
-        self.outlet_path = BASE / 'mqtt_outlet.json'
+        self.outlet_path = getattr(self, 'outlet_home', BASE) / 'mqtt_outlet.json'
         self.outlet_password = os.getenv('WPS2_MQTT_PASSWORD', '')
         self.bindings = {}
         self.panel_locations = {}

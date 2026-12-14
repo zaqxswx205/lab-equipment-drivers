@@ -274,6 +274,10 @@ class PredictiveControlTests(unittest.TestCase):
                 last = logs[-1]
                 self.assertEqual(last['control_mode'],mode)
                 self.assertEqual(last['nn_gate_passed'],'True')
+                self.assertAlmostEqual(float(last['period_s']), 2.65*2*math.pi/.78, delta=.2)
+                self.assertLess(float(last['combined_rmse_K']), .01)
+                self.assertGreater(float(last['max_abs_error_mK']), 30.)
+                self.assertGreater(int(last['outside_10mK']), 0)
                 self.assertAlmostEqual(float(last['pi_base_W'])+float(last['nn_trim_W']),
                                        float(last['pid_target_W']))
                 self.assertEqual(any(float(r['nn_trim_W'] or 0) for r in logs), mode=='neural_pi')

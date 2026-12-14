@@ -3,6 +3,24 @@ import math
 from collections import deque
 
 
+class HoldWindow:
+    """Track raw reference errors, including outliers and unqualified samples."""
+    def __init__(self):
+        self.samples = deque()
+
+    def update(self, at, error_k):
+        if self.samples and not 0 < at-self.samples[-1][0] <= 3.4:
+            self.samples.clear()
+        self.samples.append((at, abs(error_k)*1000.))
+        # Retain the boundary sample for at least ten minutes of coverage.
+        while len(self.samples) > 1 and at-self.samples[1][0] >= 600.:
+            self.samples.popleft()
+        span = at-self.samples[0][0]
+        worst = max(e for _, e in self.samples)
+        outside = sum(e > 10. + 1e-6 for _, e in self.samples)
+        return span, worst, outside, len(self.samples)
+
+
 class Stability:
     def __init__(self, mode='manual', duration_s=300., window_s=300., peak_to_peak_k=.1):
         if mode not in ('manual', 'duration', 'peak_to_peak'):

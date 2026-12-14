@@ -26,16 +26,48 @@ class RippleNet:
         self.prediction = None
         self.enabled = False
         self.rmse = self.baseline = self.mean_rmse = None
+        self.history = deque(maxlen=48)
+        self.period_s = self.forecast = self.forecast_rmse = None
 
-    def observe(self, temperature):
+    def periodic_delta(self):
+        """Estimate the repeatable part of a three-sample change, excluding drift."""
+        self.period_s = None
+        if len(self.history) < self.history.maxlen:
+            return None
+        t, y = np.asarray(self.history).T
+        t = t - t[-1]
+        trend = np.column_stack((np.ones_like(t), t))
+        y = y - y.mean()
+        residual = y - trend @ np.linalg.lstsq(trend, y, rcond=None)[0]
+        variance = np.mean(residual**2)
+        if variance < .005**2:
+            return None
+        # Search around the observed ~22 s ripple using actual sample timestamps.
+        periods = np.arange(17., 27.01, .25)
+        phase = 2 * np.pi * t[None, :] / periods[:, None]
+        design = np.concatenate((np.broadcast_to(trend, (*phase.shape, 2)),
+                                 np.sin(phase)[..., None], np.cos(phase)[..., None]), axis=2)
+        coeff = np.linalg.pinv(design) @ y
+        errors = np.mean((np.einsum('pij,pj->pi', design, coeff) - y)**2, axis=1)
+        best = int(np.argmin(errors))
+        if errors[best] > .35 * variance or best in (0, len(periods)-1):
+            return None
+        self.period_s = float(periods[best])
+        angle = 2 * math.pi * self.horizon * np.median(np.diff(t)) / self.period_s
+        return coeff[best, 2]*math.sin(angle) + coeff[best, 3]*(math.cos(angle)-1)
+
+    def observe(self, temperature, at=None):
+        if at is not None:
+            self.history.append((at, temperature))
         self.samples.append(temperature)
         if len(self.samples) < self.samples.maxlen:
             return
         if len(self.pending) == self.horizon:
-            features, origin, predicted, average = self.pending.popleft()
+            features, origin, predicted, average, forecast = self.pending.popleft()
             actual = temperature - origin
             if predicted is not None:
-                self.errors.append(((actual - predicted)**2, actual**2, (temperature-average)**2))
+                self.errors.append(((actual - predicted)**2, actual**2, (temperature-average)**2,
+                                    (actual - forecast)**2))
             self.training.append((features, actual))
 
         increments = np.diff(self.samples) / self.scale_k
@@ -47,12 +79,16 @@ class RippleNet:
             self.prediction = float(hidden @ beta)
             if not math.isfinite(self.prediction):
                 raise FloatingPointError('non-finite neural prediction')
-        self.pending.append((hidden, temperature, self.prediction, float(np.mean(self.samples))))
+            periodic = self.periodic_delta()
+            self.forecast = (self.prediction if periodic is None else
+                             .65 * self.prediction + .35 * periodic)
+        self.pending.append((hidden, temperature, self.prediction, float(np.mean(self.samples)), self.forecast))
         if len(self.errors) == self.errors.maxlen:
-            self.rmse, self.baseline, self.mean_rmse = map(float, np.sqrt(np.mean(self.errors, axis=0)))
-            self.enabled = (.008 <= self.baseline <= .065 and self.rmse < .8 * self.baseline
-                            and self.rmse < .8 * self.mean_rmse
-                            and self.rmse < .025 and abs(self.prediction) <= .09)
+            self.rmse, self.baseline, self.mean_rmse, self.forecast_rmse = map(
+                float, np.sqrt(np.mean(self.errors, axis=0)))
+            limit = min(.025, .8 * self.baseline, .8 * self.mean_rmse)
+            self.enabled = (.008 <= self.baseline <= .065 and max(self.rmse, self.forecast_rmse) < limit
+                            and abs(self.prediction) <= .09 and abs(self.forecast) <= .09)
 
 
 class NeuralHoldPI(TemperaturePID):
@@ -95,11 +131,11 @@ class NeuralHoldPI(TemperaturePID):
         self.recent.append(temperature_k)
         self.base_w = super().update(math.fsum(self.recent) / len(self.recent), at)
         try:
-            self.net.observe(temperature_k)
+            self.net.observe(temperature_k, at)
         except (FloatingPointError, np.linalg.LinAlgError, OverflowError):
             self.net = RippleNet()
         if self.compensate and self.net.enabled:
-            desired = max(-.25, min(.25, 4. * self.net.prediction))
+            desired = max(-.25, min(.25, 4. * self.net.forecast))
             trim = max(self.trim_w - .18, min(self.trim_w + .18, desired))
             self.output = self.clamp(self.base_w + trim)
         self.trim_w = self.output - self.base_w

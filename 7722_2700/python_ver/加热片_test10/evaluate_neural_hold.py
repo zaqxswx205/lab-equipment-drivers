@@ -32,7 +32,7 @@ def forecast_comparison(t, k):
     net = RippleNet()
     results = []
     for i, temp in enumerate(k):
-        net.observe(temp)
+        net.observe(temp, t[i])
         j = i + net.horizon
         if t[i] < -240 or j >= len(t) or net.prediction is None:
             continue
@@ -42,7 +42,7 @@ def forecast_comparison(t, k):
         y = k[ends+net.horizon]-k[ends]
         beta = np.linalg.solve(X.T@X + np.eye(8), X.T@y)
         linear = np.diff(k[i-8:i+1]) @ beta / net.scale_k
-        results.append((t[i], t[j], k[j]-temp, net.prediction, linear, int(net.enabled)))
+        results.append((t[i], t[j], k[j]-temp, net.prediction, linear, int(net.enabled), net.forecast))
     return np.array(results)
 
 
@@ -81,7 +81,7 @@ def evaluate(data):
     t, observed, power, target, command = data
     f = forecast_comparison(t, observed)
     print("Forecasts:", len(f), "median horizon (s):", round(np.median(f[:,1]-f[:,0]),2))
-    for name, pred in [("persistence", 0.), ("linear", f[:,4]), ("neural", f[:,3])]:
+    for name, pred in [("persistence", 0.), ("linear", f[:,4]), ("neural", f[:,3]), ("combined", f[:,6])]:
         print(name, "prediction MAE/RMSE (mK)", metrics((f[:,2]-pred)*1000)[:2].round(3))
     m = t >= -240
     print("Hold last 240 s: MAE, RMSE, worst (mK), % within 50 mK")
@@ -110,6 +110,6 @@ if __name__ == "__main__":
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         np.savetxt(args.out/"forecast.csv", forecast, delimiter=",", comments="",
-                   header="origin_s,due_s,actual_delta_K,nn_delta_K,linear_delta_K,enabled")
+                   header="origin_s,due_s,actual_delta_K,nn_delta_K,linear_delta_K,enabled,combined_delta_K")
         np.savetxt(args.out/"paired.csv", pairs, delimiter=",", comments="",
                    header="gain,lag_steps,tau_s,pi_mae_mK,pi_rmse_mK,pi_max_mK,pi_pct,nn_mae_mK,nn_rmse_mK,nn_max_mK,nn_pct")

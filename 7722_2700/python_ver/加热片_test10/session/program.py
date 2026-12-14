@@ -11,7 +11,7 @@ from profile.model import Step
 from session.manual_power import ManualPower
 from session.pid import PIDPowerOutOfRange
 from session.simc import SimcTrial
-from stability import Stability
+from stability import HoldWindow, Stability
 
 
 class FunctionalProgram:
@@ -27,6 +27,7 @@ class FunctionalProgram:
         self.aborted=False
         self.manual=False
         self.stability=None
+        self.hold_window = HoldWindow()
         self.qualified=[]
         self.last_sample=None
         self.scheme_epoch=None
@@ -124,6 +125,7 @@ class FunctionalProgram:
         self.done=False;self.applied=False;self.manual=False
         self.applied_at=None
         self.last_sample=None;self.qualified=[]
+        self.hold_window.samples.clear()
         self.started_at=s.now()
         if mode in SIMC_MODES:
             if self.skip_tuning(index):
@@ -269,6 +271,7 @@ class FunctionalProgram:
     def reset_test(self, message='PID参数已更新，当前测试重新判稳。'):
         if self.testing:
             self.stability.reset();self.qualified=[];self.manual=False
+            self.hold_window.samples.clear()
             self.notify(message)
 
     def open_records(self):
@@ -279,7 +282,8 @@ class FunctionalProgram:
         self.detail_writer=csv.writer(self.detail);self.summary_writer=csv.writer(self.summary)
         self.detail_writer.writerow(['timestamp','row','target_K','temperature_K','heater_target_W','heater_power_W','ac_power_W','pid_target_W','qualified','kp','ki','kd',
             'control_mode','phase','control_input_K','nn_delta_3_samples_K','nn_rmse_K','persistence_rmse_K','mean9_rmse_K',
-            'pi_base_W','nn_trim_W','nn_gate_passed','effective_kp','effective_ki'])
+            'pi_base_W','nn_trim_W','nn_gate_passed','effective_kp','effective_ki',
+            'period_s','combined_delta_K','combined_rmse_K','hold_span_s','max_abs_error_mK','outside_10mK','hold_count'])
         self.summary_writer.writerow(['row','outcome','target_K','heater_target_W','n','span_s','temperature_mean_K','ac_mean_W','ac_min_W','ac_max_W','ac_std_W'])
 
     def record_test(self,samples):
@@ -308,6 +312,11 @@ class FunctionalProgram:
         pi = getattr(ctrl, 'pi', None)
         hold = pi if mode in FINE_MODES else None
         net = hold.net if hold else None
+        window = (None,)*4
+        if hold:
+            window = self.hold_window.update(at, value-self.target)
+        else:
+            self.hold_window.samples.clear()
         self.detail_writer.writerow([ref[3].isoformat(),self.index+1,self.target,value,self.heater_target,
             heater.measurement['power'] if heater and heater.measurement else 0.,power,
             s.pid.step().value if settings else '',qualified,
@@ -315,9 +324,19 @@ class FunctionalProgram:
             mode, getattr(ctrl, 'phase_label', ''), getattr(ctrl, 'last_temperature', None),
             net.prediction if net else None, net.rmse if net else None, net.baseline if net else None, net.mean_rmse if net else None,
             hold.base_w if hold else None, hold.trim_w if hold else None, net.enabled if net else None,
-            pi.settings.kp if pi else None, pi.settings.ki if pi else None])
+            pi.settings.kp if pi else None, pi.settings.ki if pi else None,
+            net.period_s if net else None, net.forecast if net else None, net.forecast_rmse if net else None,
+            *window])
         self.detail.flush()
-        s.emit('performance_stats',f'操作行{self.index+1}：目标{self.target:g}K；当前{value:.4f}K；交流{power if power is not None else "--"}W；连续达标{self.stability.elapsed_s:.1f}s；'+('达标' if qualified else '等待温度/功率达标'))
+        if mode in FINE_MODES:
+            stats = f'{ctrl.phase_label}  {value:.4f} K  偏差 {(value-self.target)*1000:+.1f} mK'
+            if hold:
+                span, worst, outside, count = window
+                label = '近10分钟' if span >= 600 else f'累计{int(span)}秒'
+                stats += f'\n{label}  最大绝对偏差 {worst:.2f} mK  超出±10 mK {outside}/{count}'
+            s.emit('performance_stats', stats)
+        else:
+            s.emit('performance_stats',f'操作行{self.index+1}：目标{self.target:g}K；当前{value:.4f}K；交流{power if power is not None else "--"}W；连续达标{self.stability.elapsed_s:.1f}s；'+('达标' if qualified else '等待温度/功率达标'))
         if stable or self.manual:
             self.summarize('manual_complete' if self.manual else self.row['stability_mode']+'_complete')
             self.done=True;self.ready()

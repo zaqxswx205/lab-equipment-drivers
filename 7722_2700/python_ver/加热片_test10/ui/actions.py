@@ -180,6 +180,9 @@ class ActionsMixin:
         self.refresh_run_buttons()
 
     def start_part(self, part, use_profile=False, pid_settings=None):
+        if getattr(self, 'no_load_test', False) and (part == 'heater' or (part == 'drive' and not use_profile)):
+            self.report_status('无负载试验已禁用加热与手动驱动，请点击“运行驱动方案”。', 'warning')
+            return
         if (self.run_finished or part in ('drive', 'heater')) and (self.outlet_busy or self.outlet_probe):
             self.report_status('正在恢复插座供电与串口通信，请稍后启动电源。', source='outlet')
             return
@@ -263,6 +266,16 @@ class ActionsMixin:
             validating_profile = start_scheme
             profile_warnings = []
             profile = load_profile(path, cfg, warnings=profile_warnings) if validating_profile else None
+            if getattr(self, 'no_load_test', False):
+                if cfg.heater_enabled or cfg.heater_temperature_enabled or points or (
+                        profile and (not profile.functional or any(
+                            step.actions['heater_action'] == 'power' for step in profile.steps))):
+                    raise ValueError('无负载试验禁止启动加热或使用带加热的方案。')
+                if profile:
+                    last = profile.steps[-1].actions
+                    if (last['mode'] not in ('neural_pi', 'fine_pi') or float(last['test_target_k']) != 100.
+                            or last['stability_mode'] != 'manual'):
+                        raise ValueError('请选择 AI_100K_0W.ini 或 PI_100K_0W.ini。')
             if part == 'drive' and not use_profile and not start_pid_drive:
                 profile = ask_manual_drive(self, cfg)
                 if profile is None:
@@ -371,6 +384,8 @@ class ActionsMixin:
                 self.performance_status.set('手动驱动：未运行性能点测试。')
                 self.performance_stats.set('')
             self.active_profile = profile
+            if getattr(self, 'no_load_test', False):
+                self.performance_stats.set('正在启动无负载试验，等待进入控温阶段…')
             self.controls.start_drive(profile)
             if start_pid_drive:
                 self.pid_starting = True
@@ -484,6 +499,8 @@ class ActionsMixin:
                 blocked = True
             if part == 'heater' and not busy and self.heater_link.get() and not self.controls.heater_allowed():
                 blocked = True
+            if part == 'heater' and not busy and getattr(self, 'no_load_test', False):
+                blocked = True
             button.configure(text='输出状态未确认' if part in ('drive', 'heater') and self.off_failed else text,
                              state='disabled' if blocked else 'normal')
         # The starts are separate; both use the same ordered stop/cleanup state.
@@ -496,6 +513,8 @@ class ActionsMixin:
                 self.run_profile_button.configure(text='输出状态未确认' if self.off_failed else text,state='disabled')
             elif self.drive_busy and not self.closing and not self.stop_event.is_set():
                 self.run_profile_button.configure(text='停止驱动方案', state='normal')
+        if getattr(self, 'no_load_test', False) and not self.drive_busy:
+            self.drive_button.configure(state='disabled')
         for entry, _ in self.drive_limit_entries.values():
             entry.configure(state='readonly' if self.drive_limits_pending else 'normal')
         for combo in self.measurement_combos.values():

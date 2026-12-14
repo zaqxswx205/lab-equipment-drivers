@@ -307,7 +307,8 @@ class TemperatureMPCPI:
             if self.control_mode == 'fine_pi':
                 self.phase_label = '精细PI对照' if self.pi.fine else 'PI回退'
             elif self.control_mode == 'neural_pi':
-                self.phase_label = ('NN补偿' if self.pi.net.enabled else
+                self.phase_label = ('NN+周期补偿' if self.pi.net.enabled and self.pi.net.period_s else
+                                    'NN补偿' if self.pi.net.enabled else
                                     'PI回退' if not self.pi.fine else
                                     'NN学习' if self.pi.net.rmse is None else 'PI观测')
             self.output = out

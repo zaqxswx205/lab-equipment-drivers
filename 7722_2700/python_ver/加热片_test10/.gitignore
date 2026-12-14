@@ -7,3 +7,4 @@ __pycache__/
 /.mqtt-services/
 /.mqtt-key-*
 /mqtt_outlet.json
+/config_no_load.ini

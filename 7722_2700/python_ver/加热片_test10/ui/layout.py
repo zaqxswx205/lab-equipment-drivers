@@ -108,6 +108,7 @@ class LayoutMixin:
         self.variables['heater_temperature_enabled'] = (tk.StringVar(value=str(self.cfg.heater_temperature_enabled)), bool)
         self.variables['heater_trigger_action'] = (tk.StringVar(value='到温度开启' if self.cfg.heater_trigger_action == 'on' else '到温度关闭'), str)
         ttk.Checkbutton(tuning, text='温度控制加热', variable=self.variables['heater_temperature_enabled'][0],
+                        state='disabled' if getattr(self, 'no_load_test', False) else 'normal',
                         onvalue='True', offvalue='False').grid(row=counts['2700 采集与保护'], column=0, sticky='w', pady=2)
         ttk.Combobox(tuning, textvariable=self.variables['heater_trigger_action'][0], values=('到温度开启', '到温度关闭'),
                      state='readonly', width=10).grid(row=counts['2700 采集与保护'], column=1, sticky='w', pady=2)
@@ -217,6 +218,10 @@ class LayoutMixin:
         self.rollback_button=ttk.Button(stage_buttons,text='回退到所选阶段',command=self.rollback_stage,state='disabled')
         self.rollback_button.pack(side='left',padx=(5,0))
         self.profile_summary = tk.StringVar()
+        if getattr(self, 'no_load_test', False):
+            self.performance_stats.set('无负载试验 · 加热已禁用\n点击“运行驱动方案”开始采集和驱动')
+            ttk.Label(scheme, textvariable=self.performance_stats, wraplength=330,
+                      foreground='#105a78').pack(fill='x', pady=(0, 4))
         preview = ttk.Frame(scheme)
         preview.pack(fill='both', expand=True)
         self.profile_table = ttk.Treeview(preview, columns=('stage', 'trigger', 'mode', 'value'), show='headings', height=3)
