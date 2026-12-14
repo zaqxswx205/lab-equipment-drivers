@@ -72,9 +72,29 @@ def simulate(data, enabled, gain=.00456, delay=1, tau=300.):
     return k, trim
 
 
-def metrics(errors):
-    return np.array([np.mean(abs(errors)), np.sqrt(np.mean(errors**2)),
-                     max(abs(errors)), np.mean(abs(errors) <= 50.)*100])
+def hold_metrics(temperatures):
+    return np.array([np.ptp(temperatures)*1000, np.std(temperatures)*1000,
+                     np.mean(temperatures), np.min(temperatures), np.max(temperatures)])
+
+
+def measured_windows(path):
+    """Non-overlapping full ten-minute windows ending at the last hold sample."""
+    with Path(path).open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    latest = rows[-1]
+    end = datetime.fromisoformat(latest['timestamp'])
+    previous, block, number = end, [], 1
+    for row in reversed(rows):
+        at = datetime.fromisoformat(row['timestamp'])
+        if (not row.get('hold_count') or row['row'] != latest['row'] or
+                row['target_K'] != latest['target_K'] or (previous-at).total_seconds() > 3.4):
+            break
+        if (end-at).total_seconds() >= number*600:
+            yield number, len(block), hold_metrics(block)
+            number += 1
+            block = []
+        block.append(float(row['temperature_K']))
+        previous = at
 
 
 def evaluate(data):
@@ -82,22 +102,22 @@ def evaluate(data):
     f = forecast_comparison(t, observed)
     print("Forecasts:", len(f), "median horizon (s):", round(np.median(f[:,1]-f[:,0]),2))
     for name, pred in [("persistence", 0.), ("linear", f[:,4]), ("neural", f[:,3]), ("combined", f[:,6])]:
-        print(name, "prediction MAE/RMSE (mK)", metrics((f[:,2]-pred)*1000)[:2].round(3))
+        err = (f[:,2]-pred)*1000
+        print(name, "prediction MAE/RMSE (mK)", np.round([np.mean(abs(err)), np.sqrt(np.mean(err**2))],3))
     m = t >= -240
-    print("Hold last 240 s: MAE, RMSE, worst (mK), % within 50 mK")
-    print("Measured", metrics((observed[m]-target)*1000).round(3))
+    print("Hold last 240 s: peak-to-peak, std (mK), mean, min, max (K)")
+    print("Measured", hold_metrics(observed[m]).round(5))
     for enabled in [False, True]:
         k, trim = simulate(data, enabled)
-        print("Sim NN", enabled, metrics((k[m]-target)*1000).round(3), "peak trim", max(abs(trim[m])))
+        print("Sim NN", enabled, hold_metrics(k[m]).round(5), "peak trim", max(abs(trim[m])))
     pairs = []
     for g, lag, tau in product([.0025,.00456,.0065], range(4), [120.,300.,1e6]):
-        off, on = [metrics((simulate(data, flag, g, lag, tau)[0][m]-target)*1000)
+        off, on = [hold_metrics(simulate(data, flag, g, lag, tau)[0][m])
                    for flag in (False, True)]
         pairs.append([g,lag,tau,*off,*on])
     pairs = np.array(pairs)
-    print("Paired scenarios with lower RMSE:", sum(pairs[:,8] < pairs[:,4]), "/",len(pairs))
-    print("Paired scenarios all samples within band:", sum(pairs[:,5]<=50),sum(pairs[:,9]<=50))
-    print("Range of neural worst errors (mK)",np.round(np.percentile(pairs[:,9],[0,50,100]),2))
+    print("Paired scenarios with lower peak-to-peak:", sum(pairs[:,8] < pairs[:,3]), "/",len(pairs))
+    print("Simulated neural peak-to-peak (mK, min/median/max)",np.round(np.percentile(pairs[:,8],[0,50,100]),2))
     return f, pairs
 
 
@@ -105,11 +125,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("detail", type=Path, help="Uninterrupted 100 K functional_detail.csv")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--measured", action="store_true", help="仅统计实测稳温段，每10分钟一组")
     args = parser.parse_args()
+    if args.measured:
+        windows = list(measured_windows(args.detail))
+        if not windows:
+            parser.error("需要连续10分钟带有 hold_count 的稳温记录")
+        print("Minutes before end, count, peak-to-peak, std (mK), mean, min, max (K)")
+        for n, count, values in windows:
+            print(f"{n*10}-{(n-1)*10}", count, values.round(5))
+        raise SystemExit(0)
     forecast, pairs = evaluate(read_log(args.detail))
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         np.savetxt(args.out/"forecast.csv", forecast, delimiter=",", comments="",
                    header="origin_s,due_s,actual_delta_K,nn_delta_K,linear_delta_K,enabled,combined_delta_K")
         np.savetxt(args.out/"paired.csv", pairs, delimiter=",", comments="",
-                   header="gain,lag_steps,tau_s,pi_mae_mK,pi_rmse_mK,pi_max_mK,pi_pct,nn_mae_mK,nn_rmse_mK,nn_max_mK,nn_pct")
+                   header="gain,lag_steps,tau_s,pi_pp_mK,pi_std_mK,pi_mean_K,pi_min_K,pi_max_K,nn_pp_mK,nn_std_mK,nn_mean_K,nn_min_K,nn_max_K")

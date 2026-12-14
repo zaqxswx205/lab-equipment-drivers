@@ -219,7 +219,7 @@ class LayoutMixin:
         self.rollback_button.pack(side='left',padx=(5,0))
         self.profile_summary = tk.StringVar()
         if getattr(self, 'no_load_test', False):
-            self.performance_stats.set('无负载试验 · 加热已禁用\n点击“运行驱动方案”开始采集和驱动')
+            self.performance_stats.set('无负载试验 · 加热已禁用\n稳温后显示近10分钟峰峰值\n点击“运行驱动方案”开始采集和驱动')
             ttk.Label(scheme, textvariable=self.performance_stats, wraplength=330,
                       foreground='#105a78').pack(fill='x', pady=(0, 4))
         preview = ttk.Frame(scheme)

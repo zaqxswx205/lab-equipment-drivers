@@ -99,6 +99,36 @@ class NeuralHoldTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             drive.update(step,22.,.5,102.+cfg.pid_power_timeout+1)
 
+    def test_mismatched_voltage_power_readbacks_use_last_command(self):
+        drive = DriveController(Config(max_power=60., max_voltage=25.), pid_tracking=True)
+        drive.fine_tolerance_rel = .003
+        step = Step(0,'power',24.)
+        # First post-command reads from the 13:15 run, voltage one read behind.
+        for command, volts, watts in [(12.418, 11.92, 24.217), (11.876, 12.39, 22.833)]:
+            drive.voltage = command
+            delta = drive.update(step, watts, .5, 1., measured_voltage=volts) - command
+            self.assertLessEqual(abs(delta), .050001)
+            self.assertGreater(delta*(24.-watts), 0.)
+        drive.voltage = 12.418
+        self.assertEqual(drive.update(step, 23., .5, 2., measured_voltage=11.92), 12.418)
+        # A large excess must still allow an immediate reduction.
+        self.assertLess(drive.update(step, 32., .5, 3., measured_voltage=12.42), 12.)
+
+    def test_fine_loop_settles_with_delayed_voltage(self):
+        drive = DriveController(Config(max_power=60., max_voltage=25.), pid_tracking=True)
+        drive.fine_tolerance_rel = .003
+        drive.voltage = 12.4
+        previous = 11.9
+        commands = []
+        for i in range(60):
+            actual = drive.voltage
+            volts = drive.update(Step(0, 'power', 24.), .15935 * actual**2, .5, i,
+                                 measured_voltage=previous)
+            commands.append(volts)
+            previous = actual
+        self.assertLess(np.ptp(commands[-20:]), .01)
+        self.assertAlmostEqual(.15935*commands[-1]**2, 24., delta=.073)
+
     def test_offline_sinusoidal_plant_with_paired_commands(self):
         t = np.arange(-420.,0.,2.65)
         data = (t,100.+.033*np.sin(2*np.pi*t/21.65),np.full_like(t,24.),100.,np.full_like(t,24.))

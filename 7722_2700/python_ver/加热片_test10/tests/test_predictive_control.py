@@ -278,6 +278,12 @@ class PredictiveControlTests(unittest.TestCase):
                 self.assertLess(float(last['combined_rmse_K']), .01)
                 self.assertGreater(float(last['max_abs_error_mK']), 30.)
                 self.assertGreater(int(last['outside_10mK']), 0)
+                self.assertAlmostEqual(float(last['hold_peak_to_peak_mK']), 66., delta=.2)
+                owner.program.summarize('manual_complete')
+                with next(Path(tmp).glob('*functional_summary.csv')).open(encoding='utf-8-sig') as f:
+                    summary = list(csv.DictReader(f))[-1]
+                self.assertEqual(summary['hold_peak_to_peak_mK'], last['hold_peak_to_peak_mK'])
+                self.assertEqual(summary['hold_count'], last['hold_count'])
                 self.assertAlmostEqual(float(last['pi_base_W'])+float(last['nn_trim_W']),
                                        float(last['pid_target_W']))
                 self.assertEqual(any(float(r['nn_trim_W'] or 0) for r in logs), mode=='neural_pi')

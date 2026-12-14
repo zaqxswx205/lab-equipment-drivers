@@ -11,7 +11,7 @@ from profile.model import Step
 from session.manual_power import ManualPower
 from session.pid import PIDPowerOutOfRange
 from session.simc import SimcTrial
-from stability import HoldWindow, Stability
+from stability import HoldStats, HoldWindow, Stability
 
 
 class FunctionalProgram:
@@ -125,7 +125,7 @@ class FunctionalProgram:
         self.done=False;self.applied=False;self.manual=False
         self.applied_at=None
         self.last_sample=None;self.qualified=[]
-        self.hold_window.samples.clear()
+        self.hold_window.clear()
         self.started_at=s.now()
         if mode in SIMC_MODES:
             if self.skip_tuning(index):
@@ -271,7 +271,7 @@ class FunctionalProgram:
     def reset_test(self, message='PID参数已更新，当前测试重新判稳。'):
         if self.testing:
             self.stability.reset();self.qualified=[];self.manual=False
-            self.hold_window.samples.clear()
+            self.hold_window.clear()
             self.notify(message)
 
     def open_records(self):
@@ -283,8 +283,9 @@ class FunctionalProgram:
         self.detail_writer.writerow(['timestamp','row','target_K','temperature_K','heater_target_W','heater_power_W','ac_power_W','pid_target_W','qualified','kp','ki','kd',
             'control_mode','phase','control_input_K','nn_delta_3_samples_K','nn_rmse_K','persistence_rmse_K','mean9_rmse_K',
             'pi_base_W','nn_trim_W','nn_gate_passed','effective_kp','effective_ki',
-            'period_s','combined_delta_K','combined_rmse_K','hold_span_s','max_abs_error_mK','outside_10mK','hold_count'])
-        self.summary_writer.writerow(['row','outcome','target_K','heater_target_W','n','span_s','temperature_mean_K','ac_mean_W','ac_min_W','ac_max_W','ac_std_W'])
+            'period_s','combined_delta_K','combined_rmse_K',*HoldStats._fields])
+        self.summary_writer.writerow(['row','outcome','target_K','heater_target_W','n','span_s','temperature_mean_K','ac_mean_W','ac_min_W','ac_max_W','ac_std_W',
+                                      *HoldStats._fields])
 
     def record_test(self,samples):
         s=self.s
@@ -312,11 +313,11 @@ class FunctionalProgram:
         pi = getattr(ctrl, 'pi', None)
         hold = pi if mode in FINE_MODES else None
         net = hold.net if hold else None
-        window = (None,)*4
         if hold:
-            window = self.hold_window.update(at, value-self.target)
+            self.hold_window.update(at, value, self.target)
         else:
-            self.hold_window.samples.clear()
+            self.hold_window.clear()
+        window = self.hold_window.stats
         self.detail_writer.writerow([ref[3].isoformat(),self.index+1,self.target,value,self.heater_target,
             heater.measurement['power'] if heater and heater.measurement else 0.,power,
             s.pid.step().value if settings else '',qualified,
@@ -326,14 +327,15 @@ class FunctionalProgram:
             hold.base_w if hold else None, hold.trim_w if hold else None, net.enabled if net else None,
             pi.settings.kp if pi else None, pi.settings.ki if pi else None,
             net.period_s if net else None, net.forecast if net else None, net.forecast_rmse if net else None,
-            *window])
+            *(window or (None,)*len(HoldStats._fields))])
         self.detail.flush()
         if mode in FINE_MODES:
-            stats = f'{ctrl.phase_label}  {value:.4f} K  偏差 {(value-self.target)*1000:+.1f} mK'
-            if hold:
-                span, worst, outside, count = window
-                label = '近10分钟' if span >= 600 else f'累计{int(span)}秒'
-                stats += f'\n{label}  最大绝对偏差 {worst:.2f} mK  超出±10 mK {outside}/{count}'
+            stats = f'{ctrl.phase_label}  当前 {value:.4f} K'
+            if window and window.hold_count > 1:
+                label = '近10分钟' if window.hold_span_s >= 600 else f'累计{int(window.hold_span_s)}秒'
+                stats += (f'\n{label}  峰峰值 {window.hold_peak_to_peak_mK:.1f} mK'
+                          f'  均温 {window.hold_mean_K:.4f} K'
+                          f'\n最低 {window.hold_min_K:.4f} K  最高 {window.hold_max_K:.4f} K')
             s.emit('performance_stats', stats)
         else:
             s.emit('performance_stats',f'操作行{self.index+1}：目标{self.target:g}K；当前{value:.4f}K；交流{power if power is not None else "--"}W；连续达标{self.stability.elapsed_s:.1f}s；'+('达标' if qualified else '等待温度/功率达标'))
@@ -350,7 +352,8 @@ class FunctionalProgram:
             points[-1][0]-points[0][0] if points else 0,
             math.fsum(p[1] for p in points)/len(points) if points else '',
             mean if powers else '',min(powers) if powers else '',max(powers) if powers else '',
-            math.sqrt(math.fsum((p-mean)**2 for p in powers)/len(powers)) if powers else ''])
+            math.sqrt(math.fsum((p-mean)**2 for p in powers)/len(powers)) if powers else '',
+            *(self.hold_window.stats or (None,)*len(HoldStats._fields))])
         self.summary.flush()
 
     def abort(self,reason):

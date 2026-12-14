@@ -84,6 +84,20 @@ class DriveController:
                 raise RuntimeError(f'交流PID实测功率持续未跟上目标：实测 {measured_power:.3f} W，目标 {step.value:.3f} W')
             raise RuntimeError('功率目标持续未达到：请检查负载、最大电压/电流及驱动方案')
         step_v = self.slew_v_s*max(0., dt)
+        # In steady hold the first voltage readback after a set can still be
+        # from the previous command, while the power already reflects the new
+        # command. Refer small corrections to the command, not that stale pair.
+        # Keep startup, large disturbances and near-limit handling unchanged.
+        if (self.pid_tracking and self.fine_tolerance_rel is not None and self.voltage > .5
+                and has_v_meas and abs(measured_power - control_target) <= .10 * control_target
+                and 0. < control_target < .8 * safe_ceiling
+                and max(bound_power, predicted_bound) < .8 * safe_ceiling):
+            correction = .35 * self.voltage * (math.sqrt(control_target / measured_power) - 1.)
+            if correction > 0 and self.voltage - v_ref > .15:
+                return self.voltage
+            delta = max(-.05, min(.05, step_v, correction))
+            self.voltage = max(0., min(cfg.max_voltage, v_cap, self.voltage + delta))
+            return self.voltage
         if measured_power < control_target:
             # 靠近功率/视在功率上限时等待 7722 实测电压追上设定值，避免叠加步进冲过 OPP。
             if has_v_meas and self.voltage - v_ref > 0.15 and predicted_bound >= safe_ceiling * 0.80:

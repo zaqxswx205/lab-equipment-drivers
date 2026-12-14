@@ -1,24 +1,49 @@
 """Elapsed-time or rolling-temperature-window completion; no temperature control."""
 import math
 from collections import deque
+from typing import NamedTuple
+
+
+class HoldStats(NamedTuple):
+    hold_span_s: float
+    max_abs_error_mK: float
+    outside_10mK: int
+    hold_count: int
+    hold_min_K: float
+    hold_max_K: float
+    hold_mean_K: float
+    hold_peak_to_peak_mK: float
+    hold_std_mK: float
 
 
 class HoldWindow:
-    """Track raw reference errors, including outliers and unqualified samples."""
+    """Last ten minutes of raw readings, independent of setpoint qualification."""
     def __init__(self):
         self.samples = deque()
+        self.clear()
 
-    def update(self, at, error_k):
+    def clear(self):
+        self.samples.clear()
+        self.started = None
+        self.stats = None
+
+    def update(self, at, temperature_k, target_k):
         if self.samples and not 0 < at-self.samples[-1][0] <= 3.4:
-            self.samples.clear()
-        self.samples.append((at, abs(error_k)*1000.))
-        # Retain the boundary sample for at least ten minutes of coverage.
-        while len(self.samples) > 1 and at-self.samples[1][0] >= 600.:
+            self.clear()
+        if self.started is None:
+            self.started = at
+        self.samples.append((at, temperature_k))
+        while at-self.samples[0][0] > 600.:
             self.samples.popleft()
-        span = at-self.samples[0][0]
-        worst = max(e for _, e in self.samples)
-        outside = sum(e > 10. + 1e-6 for _, e in self.samples)
-        return span, worst, outside, len(self.samples)
+        values = [v for _, v in self.samples]
+        low, high = min(values), max(values)
+        mean = math.fsum(values)/len(values)
+        std = math.sqrt(math.fsum((v-mean)**2 for v in values)/len(values))
+        worst = max(abs(low-target_k), abs(high-target_k))*1000.
+        outside = sum(abs(v-target_k) > .010000001 for v in values)
+        self.stats = HoldStats(min(600., at-self.started), worst, outside, len(values),
+                               low, high, mean, (high-low)*1000., std*1000.)
+        return self.stats
 
 
 class Stability:

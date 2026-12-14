@@ -10,16 +10,17 @@ from stability import HoldWindow
 
 
 class NoLoadTests(TestCase):
-    def test_raw_window_counts_excursions_and_resets_on_gap(self):
+    def test_peak_to_peak_ignores_offset_and_includes_unqualified_readings(self):
         window = HoldWindow()
-        window.update(0., -.010001)
+        window.update(0., 100.45, 100.)
         for i in range(1, 201):
-            result = window.update(i*3., .010)
-        span, worst, outside, count = result
-        self.assertEqual((span, outside, count), (600., 1, 201))
-        self.assertAlmostEqual(worst, 10.001)
-        self.assertEqual(window.update(603., 0.), (600., 10., 0, 201))
-        self.assertEqual(window.update(607., .02), (0., 20., 1, 1))
+            result = window.update(i*3., 100.55, 100.)
+        self.assertEqual((result.hold_span_s, result.hold_count, result.outside_10mK), (600., 201, 201))
+        self.assertAlmostEqual(result.hold_peak_to_peak_mK, 100.)
+        self.assertAlmostEqual(result.max_abs_error_mK, 550.)
+        self.assertEqual(window.update(600.2, 100.55, 100.).hold_peak_to_peak_mK, 0.)
+        self.assertEqual(window.update(604., 100., 100.).hold_count, 1)
+        self.assertEqual(window.stats.hold_span_s, 0.)
 
     def test_no_load_ui(self):
         with TemporaryDirectory() as tmp:
