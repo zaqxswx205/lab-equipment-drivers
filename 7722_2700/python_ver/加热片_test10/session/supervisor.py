@@ -331,9 +331,17 @@ class Supervisor:
                             self.thermal_model.add_temperature(data['at'], t + 273.15)
                     if data['last']:
                         if self.cfg.multirate and stale_channel(self.cfg, self.samples, self.now()) is not None:
+                            # Record real measurements during startup and large
+                            # scans without admitting stale data to control.
+                            publish(self, list(self.samples.values()))
+                            if len(self.samples) == len(self.cfg.channels) and self.controls.drive.is_set():
+                                self.fault('meter', '通道巡检用时超过设定超时，已取消驱动，请先单独采集检查各通道间隔。')
                             continue
                         complete_round=[self.samples[c.channel] for c in sorted(self.cfg.channels,key=lambda c:c.channel!=self.cfg.reference_channel) if c.channel in self.samples]
                         self.last_round=complete_round
+                    elif self.cfg.multirate and c.channel == self.cfg.priority_channel:
+                        # Never run PID a second time on a cached reference.
+                        publish(self, [self.samples[c.channel]])
                 elif kind=='fault':
                     self.fault(role,data['message'],data.get('communication',False))
                 elif kind=='reply':

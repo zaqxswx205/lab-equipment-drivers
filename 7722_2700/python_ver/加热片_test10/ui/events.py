@@ -96,16 +96,20 @@ class EventsMixin:
             times = [p[0] for p in list(self.history.get(channel, ()))[-31:]]
             return [b-a for a,b in zip(times,times[1:])]
 
-        ref = intervals(self.cfg.reference_channel)
+        fast = self.cfg.priority_channel
+        ref = intervals(fast)
         if not ref:
-            self.scan_cadence.set('等待第 2 次冷头读数…')
+            self.scan_cadence.set(f'等待通道 {fast} 的第 2 次读数…')
             return
-        guards = []
-        for ch in (101, 102):
-            gaps = intervals(ch)
-            guards.append(f'{ch} {max(gaps):.2f} s' if gaps else f'{ch} 等待中')
-        self.scan_cadence.set(f'冷头间隔  平均 {sum(ref)/len(ref):.2f} s  最长 {max(ref):.2f} s'
-                              f'\n近30次最长间隔  {"  ".join(guards)}')
+        others = [c.channel for c in self.cfg.channels if c.channel != fast]
+        gaps = [(max(intervals(c), default=0.), c) for c in others]
+        if len(gaps) <= 2:
+            detail = '  '.join(f'{c} {d:.2f} s' if d else f'{c} 等待中' for d,c in gaps)
+        else:
+            longest, channel = max(gaps)
+            detail = f'最慢 {channel}  {longest:.2f} s  待测 {sum(d==0 for d,c in gaps)} 路'
+        self.scan_cadence.set(f'快采 {fast}  平均 {sum(ref)/len(ref):.2f} s  最长 {max(ref):.2f} s'
+                              + (f'\n近30次最长间隔  {detail}' if detail else ''))
 
     def poll(self):
         self.controls.ui_heartbeat = time.monotonic()

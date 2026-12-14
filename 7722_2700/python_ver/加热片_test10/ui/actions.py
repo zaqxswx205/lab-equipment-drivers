@@ -517,6 +517,9 @@ class ActionsMixin:
             self.drive_button.configure(state='disabled')
         for entry, _ in self.drive_limit_entries.values():
             entry.configure(state='readonly' if self.drive_limits_pending else 'normal')
+        if hasattr(self, 'fast_combo'):
+            self.fast_combo.configure(state='disabled' if state == 'disabled' else 'readonly')
+            self.guard_entry.configure(state=state)
         for combo in self.measurement_combos.values():
             combo.configure(state='disabled' if live or not self.run_finished else 'readonly')
         if hasattr(self,'rollback_button'):

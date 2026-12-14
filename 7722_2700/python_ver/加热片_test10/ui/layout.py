@@ -222,7 +222,7 @@ class LayoutMixin:
             self.performance_stats.set('无负载试验 · 加热已禁用\n稳温后显示近10分钟峰峰值\n点击“运行驱动方案”开始采集和驱动')
             if self.cfg.multirate:
                 self.performance_stats.set('多速率试验 · 加热已禁用\n可先点“开始采集”检查各通道间隔')
-                self.scan_cadence = tk.StringVar(value='103 冷头优先，101 和 102 交替监测')
+                self.scan_cadence = tk.StringVar(value='快速通道和控温参考通道可分别设置')
                 ttk.Label(scheme, textvariable=self.scan_cadence, wraplength=330).pack(fill='x', pady=(0, 4))
             ttk.Label(scheme, textvariable=self.performance_stats, wraplength=330,
                       foreground='#105a78').pack(fill='x', pady=(0, 4))
@@ -238,6 +238,20 @@ class LayoutMixin:
         self.profile_table.configure(yscrollcommand=scroll.set)
         channel_frame = ttk.LabelFrame(self.settings_page, text='测温通道', padding=6)
         channel_frame.pack(fill='both', expand=True, padx=10, pady=(8, 0))
+        if self.cfg.multirate:
+            rate_row = ttk.Frame(channel_frame)
+            rate_row.pack(fill='x', pady=(0, 4))
+            ttk.Label(rate_row, text='快速采集通道').pack(side='left', padx=4)
+            self.fast_choice = tk.StringVar(value=str(self.cfg.fast_channel or '跟随参考'))
+            self.fast_combo = ttk.Combobox(rate_row, textvariable=self.fast_choice, width=11, state='readonly')
+            self.fast_combo.pack(side='left', padx=(0, 12))
+            ttk.Label(rate_row, text='非参考通道超时(s)').pack(side='left')
+            timeout = tk.StringVar(value=str(self.cfg.guard_timeout_s))
+            self.variables['guard_timeout_s'] = (timeout, float)
+            self.guard_entry = ttk.Entry(rate_row, textvariable=timeout, width=7)
+            self.guard_entry.pack(side='left', padx=(4, 10))
+            ttk.Label(rate_row, text='参考通道决定控温对象。通道多时先单独采集，驱动期间任一通道超时将停机。').pack(side='left')
+            self.fast_combo.bind('<<ComboboxSelected>>', lambda _: self.preview_profile())
         shared = ttk.Frame(channel_frame)
         shared.pack(fill='x', pady=(0, 4))
         self.measurement_combos = {}

@@ -17,6 +17,8 @@ def publish(owner, samples):
         # readings a second time as though they were new measurements.
         samples = [row for row in samples if s.published_at.get(row[0].channel) != row[4]]
         s.published_at.update((row[0].channel, row[4]) for row in samples)
+        if not samples:
+            return
     if samples or m or hm:
         stage=(s.sequencer.index+1 if s.sequencer and s.sequencer.index>=0 and
                s.controls.drive.is_set() and getattr(s.controls,'drive_source','profile')=='profile' else None)

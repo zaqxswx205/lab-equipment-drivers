@@ -1,5 +1,6 @@
 """No serial ports: deterministic scan timing, measurement and control tests."""
 import csv
+from dataclasses import replace
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +12,7 @@ import numpy as np
 
 from app import BASE, App
 from communication.multirate import ColdHeadScan, stale_channel
-from core import load_config
+from core import load_config, save_config
 from instruments.meter2700 import Meter
 from profile.predictive_control import TemperatureMPCPI
 from session.controls import RunControls
@@ -42,6 +43,66 @@ def scan_times():
 
 
 class MultirateTests(TestCase):
+    def test_user_selected_fast_channel_and_complete_sweeps(self):
+        for ids, selected in [([203],203), ([203,211],211),
+                              ([203,101,102,104,105,106,107,108],105),
+                              ([203,101,102,104,105,106,107,108],203)]:
+            cfg = settings()
+            cfg.reference_channel = 203
+            cfg.fast_channel = selected
+            cfg.channels = [replace(cfg.channels[0],channel=ch) for ch in ids]
+            cfg.validate()
+            plan = ColdHeadScan(cfg)
+            times = {ch:[] for ch in ids}
+            prev = None
+            now = 0.
+            for _ in range(450):
+                ch = plan.channel.channel
+                now += .20 if prev == ch else .88
+                times[ch].append(now)
+                now = plan.advance(now)
+                prev = ch
+            self.assertTrue(all(times.values()))
+            self.assertLess(max(np.diff(times[203])),3.4)
+            for ch in set(ids)-{selected}:
+                self.assertGreater(len(times[selected]),len(times[ch]))
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/'settings.ini'
+                save_config(path, cfg)
+                self.assertEqual(load_config(path).priority_channel, selected)
+        cfg.fast_channel = 109
+        with self.assertRaisesRegex(ValueError, '快速采集'):
+            cfg.validate()
+
+    def test_non_reference_fast_readings_are_never_sent_to_pid(self):
+        cfg = settings()
+        cfg.fast_channel = 101
+        with TemporaryDirectory() as folder:
+            events = []
+            sup = Supervisor(cfg, Event(), lambda k,v: events.append((k,v)), simulation=True,
+                             output_dir=folder, controls=RunControls(acquisition=True))
+            try:
+                from datetime import datetime
+                dev = Mock(closing=False, failed=False)
+                sup.clients['meter'] = dev
+                for number, ch in enumerate([102,103,101,101,102,103,101,101], 1):
+                    at = number*.4
+                    sup.now = lambda: at
+                    dev.poll.return_value = [('sample',dict(channel=ch,resistance=100.,temperature=5.,
+                                                             stamp=datetime.now(),at=at,last=ch==103))]
+                    batch = sup.events()
+                    if number == 6:
+                        self.assertEqual(batch[0][0].channel, 103)
+                        self.assertEqual(len(batch),3)
+                    else:
+                        self.assertIsNone(batch)
+                fast = [v for k,v in events if k=='sample' and 101 in v['temperatures']]
+                self.assertEqual(len(fast),4)
+                self.assertTrue(all(103 not in v['temperatures'] for v in fast))
+            finally:
+                sup.logger.close()
+                sup.log_file.close()
+
     def test_cadence_and_guard_priority(self):
         stamps = list(scan_times())
         self.assertEqual([c for c,t in stamps[:3]], [101,102,103])
@@ -119,11 +180,25 @@ class MultirateTests(TestCase):
                 self.assertEqual(app.path.name, 'config_multirate.ini')
                 self.assertEqual(len(app.profile_table.get_children()), 4)
                 self.assertEqual(str(app.heater_button['state']), 'disabled')
+                self.assertEqual(str(app.fast_combo['state']), 'readonly')
+                app.fast_choice.set('101')
+                self.assertEqual(app.collect().priority_channel, 101)
+                self.assertEqual(app.collect().reference_channel, 103)
+                app.fast_choice.set('跟随参考')
+                app.run_finished = False
+                app.refresh_run_buttons()
+                self.assertEqual(str(app.fast_combo['state']), 'disabled')
+                app.run_finished = True
+                app.refresh_run_buttons()
                 app.history = {103: [(0.,), (.4,), (2.,)], 101: [(0.,), (4.3,)]}
                 app.update_scan_cadence()
                 self.assertIn('平均 1.00 s', app.scan_cadence.get())
                 self.assertIn('101 4.30 s', app.scan_cadence.get())
                 self.assertIn('102 等待中', app.scan_cadence.get())
+                app.fast_choice.set('102')
+                app.table.delete('102')
+                app.update_measurement_options()
+                self.assertEqual(app.fast_choice.get(), '跟随参考')
                 cfg = app.collect()
                 cfg.heater_enabled = True
                 with self.assertRaisesRegex(ValueError,'禁止加热'):

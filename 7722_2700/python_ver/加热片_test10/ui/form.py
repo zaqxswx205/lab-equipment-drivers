@@ -48,6 +48,9 @@ class FormMixin:
                 value = round(value-273.15, 10)
             setattr(cfg, key, value)
         cfg.pid_max_power = cfg.max_power
+        if cfg.multirate:
+            choice = self.fast_choice.get()
+            cfg.fast_channel = 0 if choice == '跟随参考' else int(choice)
         if cfg.heater_control == 'voltage':
             cfg.heater_voltage = cfg.heater_max_voltage
         cfg.channels = []
@@ -80,6 +83,12 @@ class FormMixin:
             return
         cfg = self.measurement_settings()
         allowed = cfg.available_channels()
+        if hasattr(self, 'fast_combo'):
+            options = ['跟随参考', *self.table.get_children()]
+            self.fast_combo.configure(values=options)
+            if self.fast_choice.get() not in options:
+                self.fast_choice.set('跟随参考')
+                self.status.set('已移除快速采集通道，恢复跟随参考通道。')
         self.channel_combo.configure(values=allowed)
         if int(self.channel_vars['channel'].get()) not in allowed:
             self.channel_vars['channel'].set(str(allowed[0]))
