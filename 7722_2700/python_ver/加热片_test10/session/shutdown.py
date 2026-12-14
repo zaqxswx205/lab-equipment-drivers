@@ -40,6 +40,17 @@ class Shutdown:
             self.owner.logger.log(text)
             self.last_message = text
 
+    def awaiting_camera_only(self, role, client):
+        """Avoid redundant OFF writes while serial and fresh power both show OFF."""
+        if (not client.serial_off or client.failed or not client.measurement
+                or client.measurement_at is None or client.off_requested_at is None
+                or client.measurement_at < client.off_requested_at
+                or self.owner.now()-client.measurement_at > self.owner.cfg.heartbeat_timeout
+                or client.measurement.get('power') != 0.):
+            return False
+        reading = self.owner.recovery.optical(role)
+        return not (reading and not reading.get('dark') and (reading.get('power') or 0.) > 0.)
+
     def tick(self):
         if not self.pending:
             return
@@ -49,7 +60,8 @@ class Shutdown:
             drive = o.clients.get('drive')
             self.notice('正在等待加热关断回读及固定面板零功率或暗屏确认。')
             if time.monotonic()>=self.next_retry and not heater.closing:
-                heater.request('off')
+                if not self.awaiting_camera_only('heater', heater):
+                    heater.request('off')
                 if drive and self.drive and (self.parallel or o.recovery.optical_off('heater', heater.off_requested_at)):
                     drive.request('inhibit')
                     drive.request('off')
@@ -64,7 +76,8 @@ class Shutdown:
             drive = o.clients.get('drive')
             if drive and not drive.off_confirmed:
                 self.notice('正在关闭交流驱动并等待固定面板零功率或暗屏确认。')
-                if time.monotonic()>=self.next_retry and not drive.closing:
+                if (time.monotonic()>=self.next_retry and not drive.closing
+                        and not self.awaiting_camera_only('drive', drive)):
                     drive.request('inhibit')
                     drive.request('off')
                     self.next_retry = time.monotonic()+1.

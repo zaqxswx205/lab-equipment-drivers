@@ -40,6 +40,10 @@ def identify_panel(record, mode, timeout=3., transport_factory=SerialTransport):
             except Exception as exc:
                 raise PanelIdentificationError('输出关闭未确认：'+str(exc), False, isinstance(exc, OSError)) from exc
             finally:
-                tp.close()
+                try:
+                    power.close()
+                except Exception as exc:
+                    raise PanelIdentificationError('电源切回面板控制失败：'+str(exc), off_confirmed,
+                                                   isinstance(exc, OSError)) from exc
         elif tp is not None:
             tp.close()

@@ -34,7 +34,8 @@ class SimTransport:
 
     def write(self, command):
         self.commands.append(command)
-        if command == 'SYST:REM':
+        if command in ('SYST:REM', 'SYST:LOC'):
+            self.state['remote'] = command == 'SYST:REM'
             return
         key, _, argument = command.partition(' ')
         if key == 'OUTP:STAT':

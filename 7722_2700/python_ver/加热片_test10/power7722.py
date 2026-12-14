@@ -46,6 +46,8 @@ class ITech7722(LibraryPower):
         self.checked_writes = False
         self._io_lock = threading.RLock()
         self._inhibited = threading.Event()
+        self._remote = False
+        self._off_ack = False
         self.setting = {'mode': 'AC', 'value': 0., 'frequency': 50.}
         self.limits = {'max_voltage': 0., 'max_current': 0., 'max_power': 0.}
 
@@ -65,7 +67,11 @@ class ITech7722(LibraryPower):
             reply = self.tp.query(command)
             self.log('<<', reply)
             return reply
+        if command.startswith('OUTP:STAT '):
+            self._off_ack = False
         self.tp.write(command)
+        if command == 'SYST:REM':
+            self._remote = True
         return ''
 
     def error_queue(self, history=False):
@@ -154,8 +160,10 @@ class ITech7722(LibraryPower):
         self.write('OUTP:STAT OFF')
 
     def read_output_state(self):
+        self._off_ack = False
         reply = self.raw('OUTP:STAT?').strip().upper()
         if reply in ('OFF', '0', '+0', '0.0', '+0.0'):
+            self._off_ack = True
             return False
         if reply in ('ON', '1', '+1', '1.0', '+1.0'):
             return True
@@ -230,5 +238,17 @@ class ITech7722(LibraryPower):
             result['power_factor'] = None
         return result
 
-    def close(self):
-        self.tp.close()
+    def close(self, *, disconnect=False):
+        """Release a confirmed-off remote session. Never write on a broken link."""
+        with self._io_lock:
+            try:
+                if not disconnect and self._remote and self._off_ack:
+                    # IT-M7700 Programming Guide p.28. LOC is the final frame.
+                    # Keep the output lock latched, including during handoff.
+                    self.inhibit_output()
+                    self.log('>>', 'SYST:LOC')
+                    self.tp.write('SYST:LOC')
+                    self.log('LOCAL_SENT', '已发送切回面板控制命令')
+            finally:
+                self._remote = False
+                self.tp.close()
