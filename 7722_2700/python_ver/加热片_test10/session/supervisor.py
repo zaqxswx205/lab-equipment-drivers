@@ -6,6 +6,7 @@ import json
 import time
 
 from communication.process import DeviceProcess
+from communication.multirate import stale_channel
 from csv_recording import CsvRecording
 from model.config_io import profile_path, recording_path
 from model.measurements import check_measurements
@@ -37,7 +38,7 @@ class Supervisor:
         prefix=('SIM_' if simulation else '')+datetime.now().strftime('%Y%m%d_%H%M%S_%f')
         self.logger.open(self.output_dir/(prefix+'_communication.txt'))
         self.logger.log('CONFIG '+json.dumps(asdict(cfg),ensure_ascii=False))
-        self.log_file=CsvRecording(self.output_dir,simulation,cfg.channels)
+        self.log_file=CsvRecording(self.output_dir,simulation,cfg.channels,multirate=cfg.multirate)
         self.clients={}
         self.outlet_probe_thread = self.outlet_probe_port = None
         self.shutdown=Shutdown(self)
@@ -60,6 +61,7 @@ class Supervisor:
         self.drive_epoch=self.drive_started_at=None
         self.last_update=0.
         self.samples={}
+        self.published_at = {}
         self.measurement_errors={}
         self.last_round=None
         self.cycles=0
@@ -156,7 +158,11 @@ class Supervisor:
         self.emit('drive_limits_result', result)
 
     def fault(self,role,message,communication=False):
-        if role == 'meter' and communication and role in self.clients and self.recovery.meter_lost(message):
+        if role == 'meter' and self.cfg.multirate:
+            # A multirate scan must rebuild its entire guard set after a loss.
+            self.samples.clear()
+            self.last_round = None
+        elif role == 'meter' and communication and role in self.clients and self.recovery.meter_lost(message):
             return
         if self.recovery.phase:
             if communication and role in self.recovery.targets:
@@ -251,6 +257,10 @@ class Supervisor:
                         self.last_update=self.now()-self.cfg.interval
                         publish_clock(self)
                     elif role=='meter':
+                        if self.cfg.multirate:
+                            self.samples.clear()
+                            self.last_round = None
+                            self.published_at.clear()
                         self.log_file.start(datetime.now())
                         self.emit('status','2700采集已开始（独立设备进程）')
                     else:
@@ -317,6 +327,8 @@ class Supervisor:
                         if c.channel == self.cfg.reference_channel and t is not None:
                             self.thermal_model.add_temperature(data['at'], t + 273.15)
                     if data['last']:
+                        if self.cfg.multirate and stale_channel(self.cfg, self.samples, self.now()) is not None:
+                            continue
                         complete_round=[self.samples[c.channel] for c in sorted(self.cfg.channels,key=lambda c:c.channel!=self.cfg.reference_channel) if c.channel in self.samples]
                         self.last_round=complete_round
                 elif kind=='fault':
@@ -398,7 +410,16 @@ class Supervisor:
                     else:
                         publish_clock(self,running=False)
                         self.controls.drive_ready.clear()
+        if complete_round is not None and self.cfg.multirate and self.last_round is None:
+            return None
         return complete_round
+
+    def check_scan_age(self):
+        if not self.cfg.multirate or not self.controls.drive.is_set() or 'drive' not in self.clients:
+            return
+        stale = stale_channel(self.cfg, self.samples, self.now())
+        if stale is not None:
+            self.fault('meter', f'多速率采集通道 {stale} 数据超时，停止驱动并重新采集。')
 
     def apply_idle_config(self, new_cfg):
         changed = False
@@ -491,7 +512,21 @@ class Supervisor:
                 if role in ('heater','drive') and (self.shutdown.pending or any(v.closing for v in self.clients.values())):
                     continue
                 if role=='heater' and not c.heater_allowed():continue
+                if self.cfg.multirate and role == 'heater':
+                    c.heater.clear()
+                    c.heater_pending.clear()
+                    self.emit('alarm', '多速率无负载试验禁止加热。')
+                    continue
                 if role=='drive':
+                    if self.cfg.multirate:
+                        if 'meter' in self.faults:
+                            self.shutdown.request(drive=True)
+                            self.emit('alarm','请先停止本轮采集，排除测温故障后重新开始。')
+                            continue
+                        if not c.acquisition.is_set():
+                            raise ValueError('多速率试验需要先开启测温')
+                        if not self.pid.valid_samples(self.last_round) or stale_channel(self.cfg, self.samples, self.now()) is not None:
+                            continue
                     heater = self.clients.get('heater')
                     if heater and not heater.off_confirmed:
                         if heater.ready:
@@ -635,7 +670,9 @@ class Supervisor:
             try:
                 if self.before_tick:
                     self.before_tick(self)
+                self.check_scan_age()
                 samples=self.events()
+                self.check_scan_age()
                 if self.recovery.tick():
                     if samples is not None:
                         publish(self,samples)

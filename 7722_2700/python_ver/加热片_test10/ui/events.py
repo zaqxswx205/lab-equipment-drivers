@@ -91,6 +91,22 @@ class EventsMixin:
         if any(word in str(text) for word in ('失败','错误','越限','无效','失效','故障','未确认')):
             self.report_status(text,'error')
 
+    def update_scan_cadence(self):
+        def intervals(channel):
+            times = [p[0] for p in list(self.history.get(channel, ()))[-31:]]
+            return [b-a for a,b in zip(times,times[1:])]
+
+        ref = intervals(self.cfg.reference_channel)
+        if not ref:
+            self.scan_cadence.set('等待第 2 次冷头读数…')
+            return
+        guards = []
+        for ch in (101, 102):
+            gaps = intervals(ch)
+            guards.append(f'{ch} {max(gaps):.2f} s' if gaps else f'{ch} 等待中')
+        self.scan_cadence.set(f'冷头间隔  平均 {sum(ref)/len(ref):.2f} s  最长 {max(ref):.2f} s'
+                              f'\n近30次最长间隔  {"  ".join(guards)}')
+
     def poll(self):
         self.controls.ui_heartbeat = time.monotonic()
         if self.camera_monitor:
@@ -338,6 +354,8 @@ class EventsMixin:
                     self.draw()
                     if not self.stop_event.is_set():
                         acq_text = '2700采集中' if self.controls.acquisition.is_set() else '2700未采集'
+                        if hasattr(self, 'scan_cadence') and self.controls.acquisition.is_set():
+                            self.update_scan_cadence()
                         if self.controls.acquisition.is_set() and self.heater_busy:
                             acq_text += '（加热中，停止采集已锁定）'
                         if value['power'] is not None and value['drive_target'] is not None and self.controls.drive.is_set():
@@ -369,6 +387,8 @@ class EventsMixin:
                     self.heater_readout.set(value['error'] or ('加热已停止，DC输出已关闭' if value['off_ok'] else '加热关断未确认'))
                     self.append(self.heater_readout.get())
                 elif kind == 'acquisition_done':
+                    if hasattr(self, 'scan_cadence'):
+                        self.scan_cadence.set('多速率采集已停止')
                     self.update_reference_readout()
                     self.acquisition_status.set(value['error'] or '2700采集已停止')
                     self.acquisition_busy = False

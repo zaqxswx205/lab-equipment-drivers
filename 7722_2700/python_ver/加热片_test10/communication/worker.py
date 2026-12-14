@@ -5,6 +5,7 @@ import threading
 from dataclasses import replace
 
 from model.measurements import check_measurements
+from communication.multirate import ColdHeadScan
 from power7722 import PowerOutputFault
 
 
@@ -18,6 +19,7 @@ class DeviceLoop:
         self.next_sample = self.next_probe = 0.
         self.channels = sorted(cfg.channels, key=lambda c: c.channel != cfg.reference_channel)
         self.index = 0
+        self.scan = None
         self.identity = None
         self.output_on = False
         self.drive_protection_fault = False
@@ -109,6 +111,9 @@ class DeviceLoop:
             if self.device is None:
                 self.device = core.SimMeter(cfg, None) if self.simulation else core.Meter(cfg, lambda t: self.emit('trace', text=t))
             self.device.setup()
+            if cfg.multirate:
+                self.scan = ColdHeadScan(cfg)
+                self.index = 0
         else:
             heater = self.role == 'heater'
             self.open_power()
@@ -218,7 +223,7 @@ class DeviceLoop:
     def sample(self):
         self.check_offline()
         from datetime import datetime
-        channel = self.channels[self.index]
+        channel = self.scan.channel if self.scan else self.channels[self.index]
         if self.options.get('block_io'):
             time.sleep(float(self.options['block_io']))
         if self.options.get('communication_fault'):
@@ -232,9 +237,14 @@ class DeviceLoop:
             else:
                 temperature = self.options['temperature_c']
             resistance = to_resistance(temperature, channel.sensor_type, channel.sensor_curve)+channel.lead_ohm
+        at = time.monotonic()
         self.emit('sample', channel=channel.channel, resistance=resistance, temperature=temperature,
-                  stamp=datetime.now(), at=time.monotonic(), last=self.index==len(self.channels)-1)
-        self.index = (self.index+1)%len(self.channels)
+                  stamp=datetime.now(), at=at, last=(channel.channel == self.cfg.reference_channel
+                                                    if self.scan else self.index == len(self.channels)-1))
+        if self.scan:
+            self.next_sample = self.scan.advance(at)
+        else:
+            self.index = (self.index+1)%len(self.channels)
 
     def run(self, jobs):
         self.state.update(started=time.monotonic(), operation='initialize')

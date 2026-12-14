@@ -95,14 +95,19 @@ class NeuralHoldPI(TemperaturePID):
     """Steady-state PI plus a bounded forecast correction. Positive power cools."""
     fine_tolerance = .003
 
-    def __init__(self, settings, initial_power, *, compensate=True):
+    grid_s = 2.65
+
+    def __init__(self, settings, initial_power, *, compensate=True, multirate=False):
         super().__init__(settings, initial_power)
+        self.multirate = multirate
         self.compensate = compensate  # Offline ablation keeps PI and all limits identical.
         self.reset_history()
 
     def reset_history(self):
         self.net = RippleNet()
         self.recent = deque(maxlen=5)
+        self.raw = deque()
+        self.next_grid = None
         self.trim_w = 0.
         self.base_w = self.output
         self.fine = False
@@ -110,6 +115,22 @@ class NeuralHoldPI(TemperaturePID):
     def retune(self, settings):
         super().retune(settings)
         self.reset_history()
+
+    def multirate_inputs(self, temperature_k, at):
+        """PI uses every fresh reading. NN gets fixed spacing, without lookahead."""
+        self.raw.append((at, temperature_k))
+        while len(self.raw) > 1 and self.raw[1][0] <= at - 4*self.grid_s:
+            self.raw.popleft()
+        times, values = zip(*self.raw)
+        # Anchor the same five-point PI filter to the newest observation.
+        taps = [at-i*self.grid_s for i in range(5) if at-i*self.grid_s >= times[0]]
+        filtered = float(np.mean(np.interp(taps, times, values)))
+        if self.next_grid is None:
+            self.next_grid = at
+        while self.next_grid <= at:
+            self.net.observe(float(np.interp(self.next_grid, times, values)), self.next_grid)
+            self.next_grid += self.grid_s
+        return filtered
 
     def update(self, temperature_k, at):
         if not math.isfinite(temperature_k) or not math.isfinite(at):
@@ -119,7 +140,7 @@ class NeuralHoldPI(TemperaturePID):
         dt = None if self.last_at is None else at - self.last_at
         # This hold is designed for the measured ~2.65 s cadence. Clear learned
         # phase on pauses, large disturbances, or a change in sampling regime.
-        if (dt is None or not 1.8 <= dt <= 3.4 or
+        if (dt is None or dt > 3.4 or (not self.multirate and dt < 1.8) or
                 abs(temperature_k - self.settings.target_k) > .4):
             self.reset_history()
             if dt is not None and dt > 3.4:
@@ -128,15 +149,22 @@ class NeuralHoldPI(TemperaturePID):
             return self.output
 
         self.fine = True
-        self.recent.append(temperature_k)
-        self.base_w = super().update(math.fsum(self.recent) / len(self.recent), at)
         try:
-            self.net.observe(temperature_k, at)
+            if self.multirate:
+                filtered = self.multirate_inputs(temperature_k, at)
+            else:
+                self.recent.append(temperature_k)
+                filtered = math.fsum(self.recent) / len(self.recent)
+                self.net.observe(temperature_k, at)
         except (FloatingPointError, np.linalg.LinAlgError, OverflowError):
             self.net = RippleNet()
+            self.next_grid = None
+            filtered = temperature_k
+        self.base_w = super().update(filtered, at)
         if self.compensate and self.net.enabled:
             desired = max(-.25, min(.25, 4. * self.net.forecast))
-            trim = max(self.trim_w - .18, min(self.trim_w + .18, desired))
+            limit = .18 * min(1., dt/self.grid_s) if self.multirate else .18
+            trim = max(self.trim_w - limit, min(self.trim_w + limit, desired))
             self.output = self.clamp(self.base_w + trim)
         self.trim_w = self.output - self.base_w
         return self.output

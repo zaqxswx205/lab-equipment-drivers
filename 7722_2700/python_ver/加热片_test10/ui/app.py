@@ -29,11 +29,12 @@ from ui.outlet import OutletMixin
 
 
 class App(OutletMixin, ScanMixin, LayoutMixin, FormMixin, ActionsMixin, EventsMixin, PlotMixin, DialogMixin, RecordingsMixin, ChannelNamesMixin, PIDMixin, tk.Tk):
-    def __init__(self, start_camera=True, start_mqtt=True, *, no_load_home=None):
+    def __init__(self, start_camera=True, start_mqtt=True, *, no_load_home=None, multirate=False):
         super().__init__()
         self.no_load_test = no_load_home is not None
         self.outlet_home = no_load_home or BASE
-        self.title('100 K 无负载试验 ｜ 加热已禁用' if self.no_load_test else '制冷机交流驱动与温度采集')
+        self.title('多速率采集 ｜ 103 冷头优先 ｜ 100 K 无负载 ｜ 加热已禁用' if multirate else
+                   '100 K 无负载试验 ｜ 加热已禁用' if self.no_load_test else '制冷机交流驱动与温度采集')
         self.geometry('1480x985')
         self.minsize(1320, 950)
         self.scanning = False
@@ -66,7 +67,8 @@ class App(OutletMixin, ScanMixin, LayoutMixin, FormMixin, ActionsMixin, EventsMi
         self.temp_forecast = []
         self.temp_forecast_label = ''
         self.variables = {}
-        self.path = BASE/('config_no_load.ini' if self.no_load_test else 'config.ini')
+        self.path = BASE/('config_multirate.ini' if multirate else
+                          'config_no_load.ini' if self.no_load_test else 'config.ini')
         try:
             if self.no_load_test:
                 self.cfg = load_config(self.path if self.path.exists() else no_load_home/'config.ini')
@@ -75,6 +77,7 @@ class App(OutletMixin, ScanMixin, LayoutMixin, FormMixin, ActionsMixin, EventsMi
                 self.cfg.heater_power = self.cfg.heater_voltage = 0.
             else:
                 self.cfg = load_config(self.path) if self.path.exists() else Config()
+            self.cfg.multirate = multirate
         except Exception as exc:
             if self.no_load_test:
                 self.destroy()

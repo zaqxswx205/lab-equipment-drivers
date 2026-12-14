@@ -204,7 +204,9 @@ class TemperatureMPCPI:
         *,
         allow_undershoot_k: float = 0.35,
         control_mode: str = 'mpc_pi',
+        multirate: bool = False,
     ):
+        self.multirate = multirate
         self.settings = settings
         self.thermal_model = thermal_model
         self.mpc = TemperatureMPC(
@@ -268,6 +270,10 @@ class TemperatureMPCPI:
             self.mpc.last_temperature = self.last_temperature
 
         if self.phase == 'mpc':
+            # Preserve the time scale of the MPC step limits and handoff tests
+            # even when multiple fast readings arrive on the same relay.
+            if self.multirate and self.mpc.last_at is not None and at-self.mpc.last_at < 2.:
+                return self.output
             prev_out = self.output
             out = self.mpc.update(temperature_k, at)
             slope = self.thermal_model._recent_slope() if self.thermal_model is not None else None
@@ -283,7 +289,8 @@ class TemperatureMPCPI:
                 pi_settings = replace(self.settings, kp=kp, ki=ki, kd=kd)
                 if self.control_mode in FINE_MODES:
                     from .neural_hold import NeuralHoldPI
-                    pi = NeuralHoldPI(pi_settings, out, compensate=self.control_mode == 'neural_pi')
+                    pi = NeuralHoldPI(pi_settings, out, compensate=self.control_mode == 'neural_pi',
+                                      multirate=self.multirate)
                 else:
                     pi = TemperaturePID(pi_settings, out)
                 pi.bias = out - kp * error

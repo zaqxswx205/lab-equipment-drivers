@@ -12,6 +12,11 @@ def publish(owner, samples):
     pid = getattr(s, 'pid', None)
     pid_state = pid.snapshot() if pid and pid.active else None
     elapsed = (s.now()-s.epoch)/60
+    if samples and s.cfg.multirate:
+        # Complete snapshots feed the controller, but don't log cached guard
+        # readings a second time as though they were new measurements.
+        samples = [row for row in samples if s.published_at.get(row[0].channel) != row[4]]
+        s.published_at.update((row[0].channel, row[4]) for row in samples)
     if samples or m or hm:
         stage=(s.sequencer.index+1 if s.sequencer and s.sequencer.index>=0 and
                s.controls.drive.is_set() and getattr(s.controls,'drive_source','profile')=='profile' else None)

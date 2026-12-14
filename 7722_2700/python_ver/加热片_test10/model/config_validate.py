@@ -80,6 +80,13 @@ def validate(self):
         used |= occupied
     if self.reference_channel not in [c.channel for c in self.channels]:
         raise ValueError('参考温度通道必须是已添加的采集通道')
+    if self.multirate:
+        if self.reference_channel != 103 or {c.channel for c in self.channels} != {101,102,103}:
+            raise ValueError('多速率试验使用 103 冷头和 101、102 两个散热监测通道')
+        if self.heater_enabled or self.heater_temperature_enabled:
+            raise ValueError('多速率无负载试验禁止加热')
+        if self.interval != .5 or self.settle != .5 or self.nplc != 1.:
+            raise ValueError('本次多速率对照试验请保留通道间隔和稳定时间各 0.5 s、NPLC 1')
     if self.heater_temperature_enabled:
         reference = next(c for c in self.channels if c.channel == self.reference_channel)
         if self.heater_trigger_action not in ('on', 'off'):

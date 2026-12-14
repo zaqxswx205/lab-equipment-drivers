@@ -35,6 +35,7 @@ class FormMixin:
     def collect(self):
         self.commit_channel_name()
         cfg = Config(pid_power_slew_v_s=self.cfg.pid_power_slew_v_s,
+                     multirate=self.cfg.multirate, nplc=self.cfg.nplc,
                      pid_power_tolerance_rel=self.cfg.pid_power_tolerance_rel,
                      pid_power_timeout=self.cfg.pid_power_timeout)
         for key, (var, cls) in self.variables.items():

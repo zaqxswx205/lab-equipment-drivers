@@ -57,6 +57,7 @@ class Config:
     slot2_module: int = 7702
     slot2_wires: int = 2
     channels: list[Channel] = field(default_factory=lambda: [Channel(101), Channel(102)])
+    multirate: bool = False
 
     def validate(self):
         from . import config_validate

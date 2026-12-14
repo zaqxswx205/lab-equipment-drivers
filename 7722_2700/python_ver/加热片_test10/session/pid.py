@@ -131,7 +131,7 @@ class PIDControl:
             self.controller = TemperatureMPC(settings, init_power, getattr(s, 'thermal_model', None))
         elif control_mode in ('mpc_pi', *FINE_MODES):
             self.controller = TemperatureMPCPI(settings, init_power, getattr(s, 'thermal_model', None),
-                                               control_mode=control_mode)
+                                               control_mode=control_mode, multirate=s.cfg.multirate)
         else:
             self.controller = TemperaturePID(settings, init_power)
             if bumpless:

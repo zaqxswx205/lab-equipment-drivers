@@ -8,3 +8,4 @@ __pycache__/
 /.mqtt-key-*
 /mqtt_outlet.json
 /config_no_load.ini
+/config_multirate.ini

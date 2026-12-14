@@ -57,6 +57,7 @@ class Meter:
             raise RuntimeError('请将2700 FRONT/REAR实体开关切至REAR')
 
     def setup(self):
+        self.selected_reference = None
         # Reset invalidates the shared driver's record of applied parameters.
         self.instrument.applied_parameters = None
         self.write('SYST:REM')
@@ -80,7 +81,20 @@ class Meter:
             self.checked(cmd)
 
     def read(self, c, stop):
+        reuse = (self.cfg.multirate and c.channel == self.cfg.reference_channel
+                 and getattr(self, 'selected_reference', None) == c.channel)
+        self.selected_reference = None
         self.input_check()
+        if not reuse:
+            self.select_channel(c, stop)
+        if stop.is_set():
+            raise InterruptedError('已停止')
+        result = self.read_selected(c)
+        if self.cfg.multirate and c.channel == self.cfg.reference_channel:
+            self.selected_reference = c.channel
+        return result
+
+    def select_channel(self, c, stop):
         self.checked('ROUT:OPEN:ALL')
         _, wires = self.cfg.measurement_for(c.channel)
         parameters = ChannelConfig(c.channel, '四线电阻 Ω4' if wires == 4 else '两线电阻 Ω2',
@@ -94,6 +108,8 @@ class Meter:
         self.checked(f'ROUT:CLOS (@{c.channel})')
         if stop.wait(self.cfg.settle):
             raise InterruptedError('已停止')
+
+    def read_selected(self, c):
         parts = self.query('READ?').split(',')
         if len(parts) != 2 or float(parts[1]) != c.channel:
             raise RuntimeError(f'2700返回通道不匹配: {parts}')

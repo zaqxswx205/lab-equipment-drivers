@@ -10,7 +10,8 @@ HEADERS = ['time', 'channel', 'wires', 'resistance_ohm', 'temperature_K',
 
 
 class CsvRecording:
-    def __init__(self, folder, simulation=False, channels=None):
+    def __init__(self, folder, simulation=False, channels=None, *, multirate=False):
+        self.multirate = multirate
         self.folder = Path(folder)
         self.prefix = 'SIM_' if simulation else ''
         self.file = self.writer = self.day = None
@@ -22,6 +23,9 @@ class CsvRecording:
             [f'通道{c}电阻(Ω)' for c in self.channels]+[f'通道{c}接线(线)' for c in self.channels]+
             ['交流控制方式','交流目标值(V或W)','交流设定电压(V)','交流输出状态','交流功率因数','加热输出状态',
              '交流PID目标(K)','交流PID功率目标(W)','交流PID_Kp','交流PID_Ki','交流PID_Kd','驱动方案阶段'])
+
+        if multirate:
+            self.headers += [f'通道{c}采样时间' for c in self.channels]
 
     def start(self, when):
         self.close()
@@ -44,7 +48,8 @@ class CsvRecording:
     def write(self, when, fields):
         if self.file is None or when.date() != self.day:
             self.start(when)
-        self.writer.writerow([when.strftime('%Y-%m-%d %H:%M:%S'), *fields])
+        self.writer.writerow([when.isoformat(' ', timespec='milliseconds') if self.multirate else
+                              when.strftime('%Y-%m-%d %H:%M:%S'), *fields])
         self.file.flush()
 
     def close(self):
@@ -72,5 +77,8 @@ class CsvRecording:
                     pid['settings']['kp'],pid['settings']['ki'],pid['settings']['kd']]
                    if pid and pid['active'] else ['']*5)
         fields += [stage if stage is not None else '']
+        if self.multirate:
+            stamps = {c.channel: stamp.isoformat(' ', timespec='milliseconds') for c,r,t,stamp,at in samples}
+            fields += [stamps.get(c, '') for c in self.channels]
         self.write(when,fields)
 
