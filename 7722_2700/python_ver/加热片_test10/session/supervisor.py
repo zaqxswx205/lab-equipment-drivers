@@ -243,6 +243,9 @@ class Supervisor:
                         self.emit('outlet_link_fault', (port, data['message'], key, baud))
                 if kind=='trace':
                     self.logger.log(data['text'])
+                elif kind=='release_warning':
+                    self.logger.log(role+' '+data['message'])
+                    self.emit('alarm', data['message'])
                 elif kind=='ready':
                     client.ready=True
                     client.serial_off=True

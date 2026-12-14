@@ -63,7 +63,9 @@ class DeviceLoop:
         if self.device:
             if self.role != 'meter':
                 self.emit('trace', text=f'{self.role} 重连：关闭旧7722串口句柄')
-            self.device.close()
+                self.device.close(disconnect=True)
+            else:
+                self.device.close()
             self.device = None
         if self.role == 'meter':
             self.initialize()
@@ -177,7 +179,15 @@ class DeviceLoop:
             if self.role != 'meter' and self.output_on:
                 raise RuntimeError('输出未确认OFF，拒绝释放设备进程')
             if self.device:
-                self.device.close()
+                if self.role == 'meter':
+                    self.device.close()
+                else:
+                    try:
+                        self.device.close()
+                    except Exception as exc:
+                        # The serial handle is already closed in finally. Do not
+                        # reconnect or cycle the outlet on a failed local handoff.
+                        self.emit('release_warning', message=f'7722 切回面板控制或释放串口失败：{exc}')
             self.halt.set()
         else:
             raise ValueError('未知设备操作：'+op)
