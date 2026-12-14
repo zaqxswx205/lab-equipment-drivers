@@ -145,9 +145,6 @@ class LayoutMixin:
             frame.rowconfigure(tuple(range(counts[group])), weight=int(frame is not control), uniform='settings')
         ttk.Label(heating, text='输出固定 DC；功率模式自动反馈调压。', wraplength=230).grid(row=counts['7722 加热负载'], column=0, columnspan=2, sticky='w')
         counts['7722 加热负载'] += 1
-        # Give the unused height to one row below the controls to keep the parameter rows compact.
-        control.rowconfigure(counts['7722 交流驱动'], weight=1)
-        counts['7722 交流驱动'] += 1
         self.heater_readout = tk.StringVar(value='加热7722：未运行')
         actions = ttk.Frame(panels)
         actions.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(8, 0))
@@ -184,16 +181,20 @@ class LayoutMixin:
                                                  command=self.open_data_folder)
         self.open_data_folder_button.grid(row=0, column=3, padx=(8, 0))
         drive_actions = ttk.Frame(control)
-        drive_actions.grid(row=counts['7722 交流驱动'], column=0, columnspan=2, sticky='w', pady=(8, 0))
-        self.drive_button = ttk.Button(drive_actions, text='开始驱动', command=self.toggle_drive)
-        self.drive_button.grid(row=0, column=0, sticky='ew')
+        control.rowconfigure(counts['7722 交流驱动'], weight=1)
+        drive_actions.grid(row=counts['7722 交流驱动'], column=0, columnspan=2, sticky='nsew', pady=(8, 0))
+        drive_actions.columnconfigure((0, 1), weight=1, uniform='drive_buttons')
+        drive_actions.rowconfigure((0, 1, 2, 3), weight=1)
         self.power_settings_button = ttk.Button(drive_actions, text='功率调节设置…', command=self.power_settings)
-        self.power_settings_button.grid(row=0, column=1, sticky='ew', padx=(8, 0))
-        self.manual_power_button = ttk.Button(drive_actions, text='手动接管功率…', command=self.open_manual_power)
-        self.manual_power_button.grid(row=0, column=2, sticky='w', padx=(8, 0))
-        ttk.Button(drive_actions, text='交流PID控温…', command=self.pid_settings).grid(row=1, column=0, sticky='ew', pady=(4, 0))
+        self.power_settings_button.grid(row=0, column=0, columnspan=2, sticky='nsew')
+        ttk.Button(drive_actions, text='交流PID控温…', command=self.pid_settings).grid(
+            row=1, column=0, columnspan=2, sticky='nsew', pady=(4, 0))
         self.pid_stop_button = ttk.Button(drive_actions, text='停止PID控温', command=self.stop_pid, state='disabled')
-        self.pid_stop_button.grid(row=1, column=1, sticky='ew', padx=(8, 0), pady=(4, 0))
+        self.pid_stop_button.grid(row=2, column=0, columnspan=2, sticky='nsew', pady=(4, 0))
+        self.drive_button = ttk.Button(drive_actions, text='开始驱动', command=self.toggle_drive)
+        self.drive_button.grid(row=3, column=0, sticky='nsew', padx=(0, 4), pady=(4, 0))
+        self.manual_power_button = ttk.Button(drive_actions, text='手动接管功率…', command=self.open_manual_power)
+        self.manual_power_button.grid(row=3, column=1, sticky='nsew', padx=(4, 0), pady=(4, 0))
         self.drive_readout_table = ttk.Treeview(control, columns=('voltage', 'current', 'power'),
                                                show='headings', height=1, selectmode='none')
         for key, label in (('voltage', '实测电压(V)'), ('current', '实测电流(A)'), ('power', '实测功率(W)')):
