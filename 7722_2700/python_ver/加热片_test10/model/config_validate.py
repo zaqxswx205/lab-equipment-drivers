@@ -79,12 +79,10 @@ def validate(self):
             raise ValueError(f'通道 {c.channel} 重复或与四线感测通道冲突')
         used |= occupied
     if self.reference_channel not in [c.channel for c in self.channels]:
-        raise ValueError('参考温度通道必须是已添加的采集通道')
+        raise ValueError('冷头温度通道必须是已添加的采集通道' if self.multirate else '参考温度通道必须是已添加的采集通道')
     if self.multirate:
-        if self.priority_channel not in {c.channel for c in self.channels}:
-            raise ValueError('快速采集通道必须是已添加的测温通道')
         if not 0 <= self.fast_wait_s < 3.4:
-            raise ValueError('快采等待时间须非负，且小于参考通道超时 3.4 秒')
+            raise ValueError('快采等待时间须非负，且小于冷头温度通道超时 3.4 秒')
         if type(self.fast_burst) is not int or self.fast_burst < 1:
             raise ValueError('连续快采次数必须是正整数')
         if self.guard_period_s <= 0:

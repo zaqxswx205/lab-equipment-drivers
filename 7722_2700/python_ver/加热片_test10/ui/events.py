@@ -99,8 +99,8 @@ class EventsMixin:
                 'fast_wait_s': '快采等待为连读之间的额外等待秒数，填 0 可立即连读。实际间隔还包括读数和轮询耗时。',
                 'fast_burst': '每轮最多连续读取的次数，包含首次读数。临近其他通道的采集期限时会提前切换。',
                 'guard_period_s': '轮询目标越短，越早切回普通通道。实际间隔受通道数和读数耗时影响，超时保护单独设置。',
-                'guard_timeout_s': '驱动时非参考通道超时将停机。控温参考通道的超时为 3.4 秒。',
-            }.get(field, '多速率试验 · 加热已禁用。快采通道和控温参考通道可分别设置。可先点“开始采集”检查间隔。')
+                'guard_timeout_s': '驱动时非参考通道超时将停机。冷头温度通道的超时为 3.4 秒。',
+            }.get(field, '多速率试验 · 加热已禁用。选择冷头温度对应的通道可编辑快采参数。可先点“开始采集”检查间隔。')
         else:
             text = '无负载试验 · 加热已禁用。点击“运行驱动方案”开始采集和驱动，稳温后显示近10分钟峰峰值。'
         self.report_status(text, source='sampling_hint', record=False)
@@ -110,7 +110,7 @@ class EventsMixin:
             times = [p[0] for p in list(self.history.get(channel, ()))[-31:]]
             return [b-a for a,b in zip(times,times[1:])]
 
-        fast = self.cfg.priority_channel
+        fast = self.cfg.reference_channel
         ref = intervals(fast)
         if not ref:
             self.scan_cadence.set('')

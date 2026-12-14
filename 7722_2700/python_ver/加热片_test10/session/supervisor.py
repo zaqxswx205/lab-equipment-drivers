@@ -339,9 +339,6 @@ class Supervisor:
                             continue
                         complete_round=[self.samples[c.channel] for c in sorted(self.cfg.channels,key=lambda c:c.channel!=self.cfg.reference_channel) if c.channel in self.samples]
                         self.last_round=complete_round
-                    elif self.cfg.multirate and c.channel == self.cfg.priority_channel:
-                        # Never run PID a second time on a cached reference.
-                        publish(self, [self.samples[c.channel]])
                 elif kind=='fault':
                     self.fault(role,data['message'],data.get('communication',False))
                 elif kind=='reply':

@@ -91,6 +91,8 @@ class ParameterConfirmation(tk.Toplevel):
                 row=start_row, column=0, columnspan=3, sticky='w', pady=(0, 8))
             start_row += 1
         for row, (key, label) in enumerate(fields_for(part, self.heater_control), start_row):
+            if key == 'reference_channel' and getattr(getattr(parent, 'cfg', None), 'multirate', False):
+                label = '采集与保护 · 冷头温度通道'
             ttk.Label(body, text=label).grid(row=row, column=0, sticky='w', pady=5)
             var = tk.StringVar(self, value='')
             self.variables[key] = var

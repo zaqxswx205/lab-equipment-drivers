@@ -42,6 +42,8 @@ class FormMixin:
             try:
                 value = var.get() == 'True' if cls is bool else cls(var.get())
             except ValueError:
+                if key == 'reference_channel' and cfg.multirate:
+                    raise ValueError('请重新选择冷头温度通道') from None
                 if key in getattr(self, 'rate_entries', {}):
                     raise ValueError('连续快采次数必须是正整数' if key == 'fast_burst'
                                      else '采集时间请填写以秒为单位的数字') from None
@@ -54,9 +56,6 @@ class FormMixin:
                 value = round(value-273.15, 10)
             setattr(cfg, key, value)
         cfg.pid_max_power = cfg.max_power
-        if cfg.multirate:
-            choice = self.fast_choice.get()
-            cfg.fast_channel = 0 if choice == '跟随参考' else int(choice)
         if cfg.heater_control == 'voltage':
             cfg.heater_voltage = cfg.heater_max_voltage
         cfg.channels = []
@@ -82,6 +81,14 @@ class FormMixin:
             self.channel_vars['lead_ohm'].set('0')
         self.lead_entry.configure(state='disabled' if wires == 4 else 'normal')
 
+    def refresh_fast_fields(self, *_):
+        channel = self.channel_vars['channel'].get()
+        enabled = (self.run_finished and not self.cold_head_combo.instate(['disabled'])
+                   and channel == self.variables['reference_channel'][0].get()
+                   and self.table.exists(channel))
+        for key in ('fast_wait_s', 'fast_burst'):
+            self.rate_entries[key].configure(state='normal' if enabled else 'disabled')
+
     def update_measurement_options(self, event=None):
         if not self.run_finished:
             for key in self.measurement_combos:
@@ -89,12 +96,11 @@ class FormMixin:
             return
         cfg = self.measurement_settings()
         allowed = cfg.available_channels()
-        if hasattr(self, 'fast_combo'):
-            options = ['跟随参考', *self.table.get_children()]
-            self.fast_combo.configure(values=options)
-            if self.fast_choice.get() not in options:
-                self.fast_choice.set('跟随参考')
-                self.status.set('已移除快速采集通道，恢复跟随参考通道。')
+        if hasattr(self, 'cold_head_combo'):
+            options = self.table.get_children()
+            self.cold_head_combo.configure(values=options)
+            if self.cold_head_combo.get() not in options:
+                self.cold_head_combo.set('')
         self.channel_combo.configure(values=allowed)
         if int(self.channel_vars['channel'].get()) not in allowed:
             self.channel_vars['channel'].set(str(allowed[0]))

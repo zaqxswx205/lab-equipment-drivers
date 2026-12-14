@@ -480,8 +480,8 @@ class ActionsMixin:
         if hasattr(self, 'pid_stop_button'):
             self.pid_stop_button.configure(state='normal' if getattr(self, 'pid_active', False) and not self.closing else 'disabled')
         live = bool(self.worker and self.worker.is_alive())
-        blocked = (self.scanning or live or not self.run_finished or self.closing or self.off_failed)
-        state = 'disabled' if blocked else 'normal'
+        settings_locked = self.scanning or live or not self.run_finished or self.closing or self.off_failed
+        state = 'disabled' if settings_locked else 'normal'
         self.scan_button.configure(state='disabled' if self.scanning or live or not self.run_finished or self.closing or self.outlet_busy else 'normal')
         if self.scan_window_open():
             self.scan_advanced_button.configure(state='normal' if self.scan_available() else 'disabled')
@@ -520,10 +520,11 @@ class ActionsMixin:
             self.drive_button.configure(state='disabled')
         for entry, _ in self.drive_limit_entries.values():
             entry.configure(state='readonly' if self.drive_limits_pending else 'normal')
-        if hasattr(self, 'fast_combo'):
-            self.fast_combo.configure(state='disabled' if state == 'disabled' else 'readonly')
-            for entry in self.rate_entries.values():
-                entry.configure(state=state)
+        if hasattr(self, 'cold_head_combo'):
+            self.cold_head_combo.configure(state='disabled' if settings_locked else 'readonly')
+            for key in ('guard_period_s', 'guard_timeout_s'):
+                self.rate_entries[key].configure(state=state)
+            self.refresh_fast_fields()
         for combo in self.measurement_combos.values():
             combo.configure(state='disabled' if live or not self.run_finished else 'readonly')
         if hasattr(self,'rollback_button'):

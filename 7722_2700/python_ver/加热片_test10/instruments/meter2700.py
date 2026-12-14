@@ -81,7 +81,7 @@ class Meter:
             self.checked(cmd)
 
     def read(self, c, stop):
-        reuse = (self.cfg.multirate and c.channel == self.cfg.priority_channel
+        reuse = (self.cfg.multirate and c.channel == self.cfg.reference_channel
                  and getattr(self, 'selected_fast', None) == c.channel)
         self.selected_fast = None
         self.input_check()
@@ -90,7 +90,7 @@ class Meter:
         if stop.is_set():
             raise InterruptedError('已停止')
         result = self.read_selected(c)
-        if self.cfg.multirate and c.channel == self.cfg.priority_channel:
+        if self.cfg.multirate and c.channel == self.cfg.reference_channel:
             self.selected_fast = c.channel
         return result
 

@@ -11,6 +11,17 @@ from ui.status_view import StatusView
 
 
 class LayoutMixin:
+    def add_rate_field(self, parent, key, label, width):
+        value = getattr(self.cfg, key)
+        var = tk.StringVar(value=str(value))
+        self.variables[key] = (var, type(value))
+        ttk.Label(parent, text=label).pack(side='left', padx=(6, 3))
+        entry = ttk.Entry(parent, textvariable=var, width=width)
+        entry.pack(side='left')
+        self.rate_entries[key] = entry
+        entry.bind('<FocusIn>', lambda _: self.show_sampling_hint(key))
+        entry.bind('<FocusOut>', lambda _: self.show_sampling_hint())
+
     def build(self):
         self.performance_status = tk.StringVar(value='')
         self.performance_stats = tk.StringVar(value='')
@@ -73,6 +84,8 @@ class LayoutMixin:
         counts['7722 加热负载'] = 2
         defaults = Config()
         for group, key, label in FIELDS:
+            if self.cfg.multirate and key == 'reference_channel':
+                label = '冷头温度'
             i = counts[group]
             counts[group] += 1
             frame = groups[group]
@@ -98,6 +111,9 @@ class LayoutMixin:
                 reading = ttk.Label(field, width=16)
                 reading.pack(side='left', padx=(6, 0))
                 self.drive_limit_entries[key] = (widget, reading)
+            elif self.cfg.multirate and key == 'reference_channel':
+                self.cold_head_combo = ttk.Combobox(frame, textvariable=var, width=10, state='readonly')
+                self.cold_head_combo.grid(row=i, column=1, sticky='w', pady=2)
             else:
                 widget = ttk.Combobox(frame, textvariable=var, values=('AC', 'DC'), width=10, state='readonly') if key == 'mode' else ttk.Entry(frame, textvariable=var, width=10)
                 widget.grid(row=i, column=1, sticky='w', pady=2)
@@ -178,7 +194,7 @@ class LayoutMixin:
         self.acquisition_button.grid(row=counts['2700 采集与保护'], column=0, columnspan=2, sticky='w', pady=(8, 0))
         self.reference_readout_table = ttk.Treeview(tuning, columns=('reference_channel', 'trigger_temperature', 'temperature'),
                                                    show='headings', height=1, selectmode='none')
-        for key, label, width in (('reference_channel', '参考通道', 65),
+        for key, label, width in (('reference_channel', '冷头通道' if self.cfg.multirate else '参考通道', 65),
                                   ('trigger_temperature', '加热触发温度(K)', 125),
                                   ('temperature', '实时温度(K)', 95)):
             self.reference_readout_table.heading(key, text=label)
@@ -246,25 +262,9 @@ class LayoutMixin:
         if self.cfg.multirate:
             rate_row = ttk.Frame(channel_frame)
             rate_row.pack(fill='x', pady=(0, 4))
-            ttk.Label(rate_row, text='快速采集通道').pack(side='left', padx=4)
-            self.fast_choice = tk.StringVar(value=str(self.cfg.fast_channel or '跟随参考'))
-            self.fast_combo = ttk.Combobox(rate_row, textvariable=self.fast_choice, width=11, state='readonly')
-            self.fast_combo.pack(side='left', padx=(0, 12))
             self.rate_entries = {}
-            for key, label, cls in (
-                    ('fast_wait_s', '快采等待(s)', float),
-                    ('fast_burst', '连续快采次数', int),
-                    ('guard_period_s', '普通通道轮询目标(s)', float),
-                    ('guard_timeout_s', '非参考通道超时(s)', float)):
-                ttk.Label(rate_row, text=label).pack(side='left')
-                value = tk.StringVar(value=str(getattr(self.cfg, key)))
-                self.variables[key] = (value, cls)
-                entry = ttk.Entry(rate_row, textvariable=value, width=7)
-                entry.pack(side='left', padx=(4, 12))
-                self.rate_entries[key] = entry
-                entry.bind('<FocusIn>', lambda _, k=key: self.show_sampling_hint(k))
-                entry.bind('<FocusOut>', lambda _: self.show_sampling_hint())
-            self.fast_combo.bind('<<ComboboxSelected>>', lambda _: self.preview_profile())
+            self.add_rate_field(rate_row, 'guard_period_s', '普通通道轮询目标(s)', 7)
+            self.add_rate_field(rate_row, 'guard_timeout_s', '非参考通道超时(s)', 7)
         shared = ttk.Frame(channel_frame)
         shared.pack(fill='x', pady=(0, 4))
         self.measurement_combos = {}
@@ -284,6 +284,17 @@ class LayoutMixin:
         ttk.Label(shared, textvariable=self.measurement_hint, justify='left').pack(side='left', padx=4)
         edit = ttk.Frame(channel_frame)
         edit.pack(fill='x')
+        fields = edit
+        if self.cfg.multirate:
+            inputs, limits = ttk.Frame(edit), ttk.Frame(edit)
+            inputs.grid(row=0, column=0, sticky='w')
+            limits.grid(row=0, column=1, sticky='w')
+            fields = inputs
+            # Keep both action buttons reachable on narrow or high-DPI displays.
+            def arrange_editor(event):
+                wrap = event.width < inputs.winfo_reqwidth() + limits.winfo_reqwidth()
+                limits.grid_configure(row=int(wrap), column=int(not wrap))
+            edit.bind('<Configure>', arrange_editor)
         self.channel_vars = {}
         for key, label, values, default in [
             ('channel', '通道', self.cfg.available_channels(), 101),
@@ -293,12 +304,14 @@ class LayoutMixin:
             ('lead_ohm', '两线总引线补偿(Ω)', None, 0),
             ('min_temperature', '保护下限(K)', None, 35.15),
             ('max_temperature', '保护上限(K)', None, 308.15)]:
-            ttk.Label(edit, text=label).pack(side='left', padx=4)
+            if self.cfg.multirate and key == 'lead_ohm':
+                fields = limits
+            ttk.Label(fields, text=label).pack(side='left', padx=3)
             var = tk.StringVar(value=str(default))
             self.channel_vars[key] = var
-            w = ttk.Combobox(edit, textvariable=var, values=values,
-                             width=22 if key == 'sensor_curve' else 6 if key == 'channel' else 8,
-                             state='readonly') if values else ttk.Entry(edit, textvariable=var, width=10 if key == 'name' else 8)
+            w = ttk.Combobox(fields, textvariable=var, values=values,
+                             width=22 if key == 'sensor_curve' else 4 if key == 'channel' else 7,
+                             state='readonly') if values else ttk.Entry(fields, textvariable=var, width=9 if key == 'name' else 7)
             w.pack(side='left')
             if key == 'channel':
                 self.channel_combo = w
@@ -307,10 +320,13 @@ class LayoutMixin:
                 self.lead_entry = w
             elif key == 'name':
                 self.channel_name_entry = w
+                if self.cfg.multirate:
+                    self.add_rate_field(fields, 'fast_wait_s', '快采等待(s)', 5)
+                    self.add_rate_field(fields, 'fast_burst', '连采次数', 4)
             elif key == 'sensor_curve':
                 w.bind('<<ComboboxSelected>>', self.update_curve_editor)
-        ttk.Button(edit, text='添加/更新', command=self.add_channel).pack(side='left', padx=8)
-        ttk.Button(edit, text='删除所选', command=self.remove_channel).pack(side='left')
+        ttk.Button(fields, text='添加/更新', command=self.add_channel).pack(side='left', padx=6)
+        ttk.Button(fields, text='删除所选', command=self.remove_channel).pack(side='left')
         self.table = ttk.Treeview(channel_frame, columns=('channel', 'name', 'sensor_type', 'sensor_curve', 'module', 'wires', 'pair', 'lead', 'min_temperature', 'max_temperature', 'resistance', 'temp'), show='headings', height=3)
         for key, label in zip(self.table['columns'], ('测温通道', '通道名称', '传感器类型', '换算曲线', '所属槽位模块', '接线制（线）', '四线感测配对通道', '两线补偿电阻(Ω)', '保护下限(K)', '保护上限(K)', '实时阻值(Ω)', '实时温度(K)')):
             self.table.heading(key, text=label)
@@ -322,6 +338,10 @@ class LayoutMixin:
             module, wires = self.cfg.measurement_for(c.channel)
             self.table.insert('', 'end', iid=str(c.channel), values=(c.channel, c.name, c.sensor_type.capitalize(), CURVE_LABELS[c.sensor_curve], module, wires, '--', c.lead_ohm, round(c.min_temperature+273.15, 10), round(c.max_temperature+273.15, 10), '--', '--'))
         self.update_measurement_options()
+        if self.cfg.multirate:
+            self.channel_vars['channel'].trace_add('write', self.refresh_fast_fields)
+            self.variables['reference_channel'][0].trace_add('write', self.refresh_fast_fields)
+            self.refresh_fast_fields()
         self.bind_channel_name_editor()
         self.preview_profile()
         self.messages = deque(maxlen=600)

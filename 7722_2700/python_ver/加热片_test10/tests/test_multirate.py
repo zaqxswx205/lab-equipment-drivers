@@ -67,13 +67,12 @@ class MultirateTests(TestCase):
             with self.assertRaises(ValueError):
                 replace(settings(), **options).validate()
 
-    def test_user_selected_fast_channel_and_complete_sweeps(self):
+    def test_only_cold_head_repeats_and_all_channels_are_scanned(self):
         for ids, selected in [([203],203), ([203,211],211),
                               ([203,101,102,104,105,106,107,108],105),
                               ([203,101,102,104,105,106,107,108],203)]:
             cfg = settings()
-            cfg.reference_channel = 203
-            cfg.fast_channel = selected
+            cfg.reference_channel = selected
             cfg.channels = [replace(cfg.channels[0],channel=ch) for ch in ids]
             cfg.validate()
             plan = ColdHeadScan(cfg)
@@ -82,25 +81,39 @@ class MultirateTests(TestCase):
             now = 0.
             for _ in range(450):
                 ch = plan.channel.channel
+                if ch == prev:
+                    self.assertEqual(ch, selected)
                 now += .20 if prev == ch else .88
                 times[ch].append(now)
                 now = plan.advance(now)
                 prev = ch
             self.assertTrue(all(times.values()))
-            self.assertLess(max(np.diff(times[203])),3.4)
+            self.assertLess(max(np.diff(times[selected])),3.4)
             for ch in set(ids)-{selected}:
                 self.assertGreater(len(times[selected]),len(times[ch]))
             with TemporaryDirectory() as folder:
                 path = Path(folder)/'settings.ini'
                 save_config(path, cfg)
-                self.assertEqual(load_config(path).priority_channel, selected)
-        cfg.fast_channel = 109
-        with self.assertRaisesRegex(ValueError, '快速采集'):
-            cfg.validate()
+                self.assertEqual(load_config(path).reference_channel, selected)
 
-    def test_non_reference_fast_readings_are_never_sent_to_pid(self):
+    def test_legacy_fast_channel_cannot_override_cold_head(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/'legacy.ini'
+            save_config(path, settings())
+            text = path.read_text(encoding='utf-8')
+            path.write_text(text.replace('[Settings]', '[Settings]\nfast_channel = 101'), encoding='utf-8')
+            cfg = load_config(path)
+            scan = ColdHeadScan(cfg)
+            scan.advance(.85)
+            scan.advance(1.7)
+            self.assertEqual(scan.channel.channel, 103)
+            self.assertAlmostEqual(scan.advance(2.6), 2.7)
+            self.assertEqual(scan.channel.channel, 103)
+            save_config(path, cfg)
+            self.assertNotIn('fast_channel', path.read_text(encoding='utf-8'))
+
+    def test_only_cold_head_samples_trigger_pid(self):
         cfg = settings()
-        cfg.fast_channel = 101
         with TemporaryDirectory() as folder:
             events = []
             sup = Supervisor(cfg, Event(), lambda k,v: events.append((k,v)), simulation=True,
@@ -120,9 +133,6 @@ class MultirateTests(TestCase):
                         self.assertEqual(len(batch),3)
                     else:
                         self.assertIsNone(batch)
-                fast = [v for k,v in events if k=='sample' and 101 in v['temperatures']]
-                self.assertEqual(len(fast),4)
-                self.assertTrue(all(103 not in v['temperatures'] for v in fast))
             finally:
                 sup.logger.close()
                 sup.log_file.close()
@@ -194,6 +204,28 @@ class MultirateTests(TestCase):
         self.assertFalse(ctrl.pi.net.enabled)
         self.assertFalse(ctrl.pi.raw)
 
+    def test_fast_fields_follow_any_cold_head_across_both_slots(self):
+        with TemporaryDirectory() as folder:
+            with patch('ui.app.BASE', Path(folder)):
+                app = App(start_camera=False, start_mqtt=False, no_load_home=BASE, multirate=True)
+            try:
+                app.withdraw()
+                for channel in ('104', '112', '120', '201', '205', '210'):
+                    app.channel_combo.set(channel)
+                    app.add_channel()
+                    self.assertTrue(app.table.exists(channel))
+                for cold_head in ('103', '205', '112'):
+                    app.cold_head_combo.set(cold_head)
+                    for channel in app.cfg.available_channels():
+                        app.channel_combo.set(str(channel))
+                        app.refresh_run_buttons()
+                        for key in ('fast_wait_s', 'fast_burst'):
+                            self.assertEqual(app.rate_entries[key].instate(['disabled']),
+                                             str(channel) != cold_head, (key, cold_head, channel))
+                    self.assertEqual(app.collect().reference_channel, int(cold_head))
+            finally:
+                app.destroy()
+
     def test_multirate_window_and_config(self):
         with TemporaryDirectory() as folder:
             with patch('ui.app.BASE', Path(folder)):
@@ -204,7 +236,19 @@ class MultirateTests(TestCase):
                 self.assertEqual(app.path.name, 'config_multirate.ini')
                 self.assertEqual(len(app.profile_table.get_children()), 4)
                 self.assertEqual(str(app.heater_button['state']), 'disabled')
-                self.assertEqual(str(app.fast_combo['state']), 'readonly')
+                self.assertFalse(hasattr(app, 'fast_combo'))
+                self.assertEqual(str(app.cold_head_combo['state']), 'readonly')
+                self.assertEqual(app.cold_head_combo.get(), '103')
+                def check_fast(state):
+                    for key in ('fast_wait_s', 'fast_burst'):
+                        entry = app.rate_entries[key]
+                        self.assertIs(entry.master, app.channel_combo.master)
+                        self.assertEqual(str(entry['state']), state)
+                app.channel_combo.set('101')
+                check_fast('disabled')
+                app.table.selection_set('103')
+                app.select_channel()
+                check_fast('normal')
                 self.assertIn('可先点', app.system_text.get())
                 self.assertEqual(app.scan_cadence.get(), '')
                 self.assertEqual(app.performance_stats.get(), '')
@@ -225,16 +269,28 @@ class MultirateTests(TestCase):
                 for name, value in values.items():
                     self.assertEqual(getattr(saved, name), value)
                 self.assertEqual(saved.guard_timeout_s, 5.)
-                app.fast_choice.set('101')
-                self.assertEqual(app.collect().priority_channel, 101)
-                self.assertEqual(app.collect().reference_channel, 103)
-                app.fast_choice.set('跟随参考')
+                app.channel_combo.set('102')
+                check_fast('disabled')
+                app.refresh_run_buttons()
+                check_fast('disabled')
+                app.cold_head_combo.set('102')
+                check_fast('normal')
+                self.assertEqual(app.collect().reference_channel, 102)
+                self.assertEqual(app.collect().fast_wait_s, .27)
+                app.cold_head_combo.set('103')
+                check_fast('disabled')
+                app.channel_combo.set('103')
+                check_fast('normal')
                 app.run_finished = False
                 app.refresh_run_buttons()
-                self.assertEqual(str(app.fast_combo['state']), 'disabled')
+                self.assertEqual(str(app.cold_head_combo['state']), 'disabled')
+                app.channel_combo.set('101')
+                app.channel_combo.set('103')
+                check_fast('disabled')
                 self.assertTrue(all(str(e['state']) == 'disabled' for e in app.rate_entries.values()))
                 app.run_finished = True
                 app.refresh_run_buttons()
+                check_fast('normal')
                 app.history = {103: [(0.,), (.4,), (2.,)], 101: [(0.,), (4.3,)]}
                 app.update_scan_cadence()
                 self.assertIn('平均 1.00 s', app.scan_cadence.get())
@@ -249,10 +305,15 @@ class MultirateTests(TestCase):
                 self.assertIn('多速率采集已停止', app.system_text.get())
                 self.assertEqual(app.performance_stats.get(), '峰峰值 45.0 mK')
                 self.assertIn('可先点', app.system_text.get())
-                app.fast_choice.set('102')
+                app.cold_head_combo.set('102')
+                app.channel_combo.set('102')
                 app.table.delete('102')
                 app.update_measurement_options()
-                self.assertEqual(app.fast_choice.get(), '跟随参考')
+                self.assertEqual(app.cold_head_combo.get(), '')
+                check_fast('disabled')
+                with self.assertRaisesRegex(ValueError, '冷头温度'):
+                    app.collect()
+                app.cold_head_combo.set('103')
                 cfg = app.collect()
                 cfg.heater_enabled = True
                 with self.assertRaisesRegex(ValueError,'禁止加热'):
