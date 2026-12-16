@@ -93,10 +93,7 @@ class LayoutMixin:
                 # The 0.5 s drive tick remains separate from meter scheduling.
                 self.rate_entries = {}
                 self.add_rate_field(tuning, 'slow_interval_s', '慢采间隔(s)', 10, row=counts[group])
-                self.scan_plan_text = tk.StringVar()
-                ttk.Label(tuning, textvariable=self.scan_plan_text, justify='left').grid(
-                    row=counts[group]+1, rowspan=2, column=0, columnspan=2, sticky='w', pady=2)
-                counts[group] += 3
+                counts[group] += 1
                 continue
             if self.cfg.multirate and key == 'reference_channel':
                 label = '冷头温度'
@@ -351,8 +348,6 @@ class LayoutMixin:
             self.table.insert('', 'end', iid=str(c.channel), values=(c.channel, c.name, c.sensor_type.capitalize(), CURVE_LABELS[c.sensor_curve], module, wires, '--', c.lead_ohm, round(c.min_temperature+273.15, 10), round(c.max_temperature+273.15, 10), '--', '--'))
         self.update_measurement_options()
         if self.cfg.multirate:
-            for key in ('slow_interval_s', 'fast_interval_s', 'reference_channel'):
-                self.variables[key][0].trace_add('write', self.refresh_scan_plan)
             self.channel_vars['channel'].trace_add('write', self.refresh_fast_fields)
             self.variables['reference_channel'][0].trace_add('write', self.refresh_fast_fields)
             self.refresh_fast_fields()

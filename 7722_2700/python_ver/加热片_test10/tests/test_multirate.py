@@ -244,7 +244,7 @@ class MultirateTests(TestCase):
                     app.channel_combo.set(channel)
                     app.add_channel()
                     self.assertTrue(app.table.exists(channel))
-                self.assertIn('17.6 s', app.scan_plan_text.get())
+                self.assertAlmostEqual(timing_for(app.collect()).period_s, 17.6)
                 for cold_head in ('103', '205', '112'):
                     app.cold_head_combo.set(cold_head)
                     for channel in app.cfg.available_channels():
@@ -266,7 +266,6 @@ class MultirateTests(TestCase):
                 app = App(start_camera=False, start_mqtt=False, no_load_home=home, multirate=True)
             try:
                 app.withdraw()
-                self.assertIn('无慢采通道', app.scan_plan_text.get())
                 self.assertEqual(timing_for(app.collect()).timeout_s, 0.)
                 self.assertEqual(load_config(home/'config.ini').interval, 2.)
             finally:
@@ -289,7 +288,9 @@ class MultirateTests(TestCase):
                 self.assertEqual(tuning.cget('text'), '2700 采集与保护')
                 self.assertEqual(set(app.rate_entries), {'slow_interval_s', 'fast_interval_s'})
                 self.assertIs(app.rate_entries['slow_interval_s'].master, tuning)
-                self.assertIn('4.4 s', app.scan_plan_text.get())
+                slow_row = app.rate_entries['slow_interval_s'].grid_info()['row']
+                self.assertEqual(app.cold_head_combo.grid_info()['row'], slow_row + 1)
+                self.assertAlmostEqual(timing_for(app.collect()).period_s, 4.4)
                 row = app.lead_entry.master.pack_slaves()
                 upper = next(i for i, w in enumerate(row)
                              if str(w.cget('textvariable')) == str(app.channel_vars['max_temperature']))
@@ -322,7 +323,6 @@ class MultirateTests(TestCase):
                 for name, value in values.items():
                     self.assertEqual(getattr(saved, name), value)
                 self.assertAlmostEqual(timing_for(saved).timeout_s, 6.2)
-                self.assertIn('6.2 s', app.scan_plan_text.get())
                 app.channel_combo.set('102')
                 check_fast('disabled')
                 app.refresh_run_buttons()

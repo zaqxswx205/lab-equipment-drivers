@@ -4,7 +4,6 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from core import Channel, Config, available_channels
-from communication.multirate import scan_timing
 from model.rtd_curves import CURVE_LABELS, CURVE_KEYS, curve_limits
 from model.channels import clean_channel_name
 
@@ -82,31 +81,6 @@ class FormMixin:
             self.channel_vars['lead_ohm'].set('0')
         self.lead_entry.configure(state='disabled' if wires == 4 else 'normal')
 
-    def refresh_scan_plan(self, *_):
-        ids = self.table.get_children()
-        if self.variables['reference_channel'][0].get() not in ids:
-            self.scan_plan_text.set('请选择冷头温度通道')
-            return
-        try:
-            slow = float(self.variables['slow_interval_s'][0].get())
-            fast = float(self.variables['fast_interval_s'][0].get())
-        except ValueError:
-            self.scan_plan_text.set('请填写慢采和快采间隔')
-            return
-        count = len(ids) - 1
-        try:
-            timing = scan_timing(count, slow, fast)
-        except ValueError as exc:
-            self.scan_plan_text.set(str(exc))
-            return
-        summary = f'冷头连读 {timing.fast_s:g} s'
-        if count:
-            summary += (f'  ·  慢采 {count} 路 × {timing.slow_s:g} s\n'
-                        f'预计一轮 {timing.period_s:g} s  ·  慢采超时 {timing.timeout_s:g} s')
-        else:
-            summary += '  ·  无慢采通道'
-        self.scan_plan_text.set(summary)
-
     def refresh_fast_fields(self, *_):
         channel = self.channel_vars['channel'].get()
         enabled = (self.run_finished and not self.cold_head_combo.instate(['disabled'])
@@ -126,7 +100,6 @@ class FormMixin:
             self.cold_head_combo.configure(values=options)
             if self.cold_head_combo.get() not in options:
                 self.cold_head_combo.set('')
-            self.refresh_scan_plan()
         self.channel_combo.configure(values=allowed)
         if int(self.channel_vars['channel'].get()) not in allowed:
             self.channel_vars['channel'].set(str(allowed[0]))
