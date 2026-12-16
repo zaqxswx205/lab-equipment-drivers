@@ -83,14 +83,16 @@ def load_config(path):
             channel.max_temperature = min(channel.max_temperature, round(high-273.15, 10))
     if not p.has_option('Settings', 'reference_channel') and p.has_option('Settings', 'control_channel'):
         c.reference_channel = p.getint('Settings', 'control_channel')
-    # The former wait was added after a read. Convert it to an approximate
-    # read-to-read interval. Old manual timeouts and burst limits are retired.
-    if c.multirate and not p.has_option('Settings', 'fast_interval_s') and p.has_option('Settings', 'fast_wait_s'):
-        from communication.multirate import MAX_FAST_S, REPEAT_READ_S
-        wait = p.getfloat('Settings', 'fast_wait_s')
-        if not 0 <= wait < 3.4:
-            raise ValueError('旧版快采等待时间无效')
-        c.fast_interval_s = min(MAX_FAST_S, round(wait + REPEAT_READ_S, 6))
+    # Legacy slow_interval_s spaced adjacent guard starts. Preserve the
+    # effective whole-sweep period once, independently of later channel edits.
+    if (c.multirate and not p.has_option('Settings', 'scan_period_s')
+            and p.has_option('Settings', 'slow_interval_s') and len(c.channels) > 1):
+        slow = p.getfloat('Settings', 'slow_interval_s')
+        fast = p.getfloat('Settings', 'fast_interval_s', fallback=.3)
+        if not 0 < slow <= 3600 or not 0 < fast <= 2.95:
+            raise ValueError('旧版采集间隔无效')
+        slot = max(slow, 1.8 + max(.2, fast))
+        c.scan_period_s = min(3600., round((len(c.channels)-1) * slot, 6))
     c.pid_max_power = c.max_power
     c.validate()
     return c

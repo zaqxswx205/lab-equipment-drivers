@@ -423,6 +423,8 @@ class ActionsMixin:
             self.stop_event.clear()
             self.plot_session_id = getattr(self, 'plot_session_id', 0)+1
             self.history = {}
+            if cfg.multirate:
+                self.last_scan_cycle = None
             if getattr(self, 'no_load_test', False):
                 self.performance_stats.set('')
             self.power_history.clear()
@@ -608,8 +610,7 @@ class ActionsMixin:
             entry.configure(state='readonly' if self.drive_limits_pending else 'normal')
         if hasattr(self, 'cold_head_combo'):
             self.cold_head_combo.configure(state='disabled' if settings_locked else 'readonly')
-            self.rate_entries['slow_interval_s'].configure(state=state)
-            self.refresh_fast_fields()
+            self.period_entry.configure(state=state)
         for combo in self.measurement_combos.values():
             combo.configure(state='disabled' if live or not self.run_finished else 'readonly')
         if hasattr(self,'rollback_button'):

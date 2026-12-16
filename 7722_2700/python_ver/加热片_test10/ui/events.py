@@ -10,6 +10,13 @@ from ui.form import DRIVE_LIMIT_FIELDS
 from ui.manual_drive import ManualPowerWindow
 
 
+# Device discovery shares the scan_ prefix with acquisition statistics.
+DISCOVERY_EVENTS = frozenset({
+    'scan_progress', 'scan_record', 'scan_done', 'scan_cancelled', 'scan_error',
+    'scan_auto_meter', 'scan_panel_done', 'scan_panel_error',
+})
+
+
 class EventsMixin:
     def update_reference_readout(self, temperature=None, status='--'):
         """Use the session configuration and the reference channel's latest Celsius sample."""
@@ -95,10 +102,11 @@ class EventsMixin:
         if not self.run_finished:
             return
         if self.cfg.multirate:
-            text = {
-                'fast_interval_s': '冷头连读间隔含读数耗时，最短按 0.2 秒排程。切换时实际间隔更长，冷头超时为 3.4 秒。',
-                'slow_interval_s': '每次轮到下一路慢采的目标间隔。至少预留两次切换和一次冷头连读。通道越多，整轮时间与超时越长。',
-            }.get(field, '多速率试验 · 加热已禁用。选择冷头温度对应的通道可编辑快采参数。可先点“开始采集”检查间隔。')
+            if field == 'scan_period_s':
+                text = ('采样周期是相邻两轮开始的目标间隔。每轮按顺序读取普通通道，最多连读两路就返回冷头，'
+                        '余时连续快采。周期过短时按界面提示自动延长。')
+            else:
+                text = '多速率试验 · 加热已禁用。每轮先巡检普通通道，余时连续读取冷头。可先点“开始采集”检查实测周期。'
         else:
             text = '无负载试验 · 加热已禁用。点击“运行驱动方案”开始采集和驱动，稳温后显示近10分钟峰峰值。'
         self.report_status(text, source='sampling_hint', record=False)
@@ -110,7 +118,8 @@ class EventsMixin:
 
         fast = self.cfg.reference_channel
         ref = intervals(fast)
-        if not ref:
+        cycle = self.last_scan_cycle
+        if not ref and not cycle:
             self.scan_cadence.set('')
             self.report_status(f'多速率采集中，等待通道 {fast} 的第 2 次读数…', source='sampling_hint', record=False)
             return
@@ -123,7 +132,14 @@ class EventsMixin:
         else:
             longest, channel = max(gaps)
             detail = f'最慢 {channel}  {longest:.2f} s  待测 {sum(d==0 for d,c in gaps)} 路'
-        self.scan_cadence.set(f'快采 {fast}  平均 {sum(ref)/len(ref):.2f} s  最长 {max(ref):.2f} s'
+        if cycle:
+            header = f"上轮 {cycle['period_s']:.2f} s  冷头 {fast} 共 {cycle['count']} 次"
+            stats = (f"间隔平均 {cycle['mean_gap']:.2f} s  最长 {cycle['max_gap']:.2f} s"
+                     if 'mean_gap' in cycle else '等待下一次冷头读数')
+        else:
+            header = '首轮采集中' if others else '仅冷头连续采集'
+            stats = f'快采 {fast}  平均 {sum(ref)/len(ref):.2f} s  最长 {max(ref):.2f} s'
+        self.scan_cadence.set(header + '\n' + stats
                               + (f'\n近30次最长间隔  {detail}' if detail else ''))
 
     def poll(self):
@@ -219,7 +235,7 @@ class EventsMixin:
                             detail_lines.append('当前运行中的预测器已热加载新权重。')
                         self.report_status(summary, source='nn_train')
                         notices.info(self, '神经网络训练完成', '\n'.join(detail_lines))
-                elif kind.startswith('scan_'):
+                elif kind in DISCOVERY_EVENTS:
                     self.handle_scan_event(kind, value)
                 elif kind == 'manager_started':
                     self.manager_pid = value['pid']
@@ -357,6 +373,12 @@ class EventsMixin:
                         self.report_status('7722已确认新的交流保护上限。', source='drive_limits')
                     else:
                         self.report_status('保护上限未应用：'+value['error'], 'warning', source='drive_limits')
+                elif kind == 'scan_cycle':
+                    self.last_scan_cycle = value
+                    if value is None:
+                        self.scan_cadence.set('')
+                    elif self.controls.acquisition.is_set():
+                        self.update_scan_cadence()
                 elif kind == 'sample':
                     reference = self.cfg.reference_channel
                     if reference in value['temperatures']:
@@ -410,6 +432,7 @@ class EventsMixin:
                     self.append(self.heater_readout.get())
                 elif kind == 'acquisition_done':
                     if hasattr(self, 'scan_cadence'):
+                        self.last_scan_cycle = None
                         self.scan_cadence.set('')
                     self.update_reference_readout()
                     stopped = '多速率采集已停止' if hasattr(self, 'scan_cadence') else '2700采集已停止'

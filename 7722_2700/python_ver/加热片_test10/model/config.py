@@ -58,8 +58,7 @@ class Config:
     slot2_wires: int = 2
     channels: list[Channel] = field(default_factory=lambda: [Channel(101), Channel(102)])
     multirate: bool = False
-    slow_interval_s: float = 2.2
-    fast_interval_s: float = .3
+    scan_period_s: float = 5.0
 
     def validate(self):
         from . import config_validate

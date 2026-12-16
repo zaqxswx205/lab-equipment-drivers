@@ -5,7 +5,7 @@ import threading
 from dataclasses import replace
 
 from model.measurements import check_measurements
-from communication.multirate import ColdHeadScan
+from communication.multirate import ColdHeadScan, REPEAT_READ_S, SWITCH_READ_S
 from power7722 import PowerOutputFault
 
 
@@ -233,12 +233,21 @@ class DeviceLoop:
     def sample(self):
         self.check_offline()
         from datetime import datetime
-        channel = self.scan.channel if self.scan else self.channels[self.index]
         if self.options.get('block_io'):
             time.sleep(float(self.options['block_io']))
         if self.options.get('communication_fault'):
             raise TimeoutError('测试：2700无响应')
-        started_at = time.monotonic()
+        if self.scan:
+            previous = self.scan.channel
+            channel, summary = self.scan.start_read(time.monotonic())
+            if summary:
+                self.emit('scan_cycle', **summary)
+            if self.simulation:
+                # SimMeter has no serial latency. Avoid flooding the event queue.
+                if self.halt.wait(REPEAT_READ_S if previous == channel else SWITCH_READ_S):
+                    return
+        else:
+            channel = self.channels[self.index]
         resistance, temperature = self.device.read(channel, self.halt)
         if 'temperature_c' in self.options or self.simulation and self.options.get('temperature_file'):
             from model.pt100 import resistance as to_resistance
@@ -253,7 +262,7 @@ class DeviceLoop:
                   stamp=datetime.now(), at=at, last=(channel.channel == self.cfg.reference_channel
                                                     if self.scan else self.index == len(self.channels)-1))
         if self.scan:
-            self.next_sample = self.scan.advance(at, started_at)
+            self.scan.finish_read(at)
         else:
             self.index = (self.index+1)%len(self.channels)
 
@@ -269,7 +278,9 @@ class DeviceLoop:
         while not self.halt.is_set():
             job = None
             try:
-                job = jobs.get(timeout=.02)
+                # A real read already blocks on the meter. Poll commands between
+                # reads without inserting an extra delay in continuous mode.
+                job = jobs.get(timeout=0 if self.scan and self.ready else .02)
                 op = job['op']
                 if op in ('set', 'set_limits') and time.monotonic()>job['expires']:
                     raise RuntimeError('输出指令已过期，拒绝执行')
@@ -286,15 +297,18 @@ class DeviceLoop:
                             self.reconnect()
                         continue
                     self.state.update(started=now, operation='sample' if self.role=='meter' else 'heartbeat', timed_out=False)
-                    if self.role == 'meter' and now>=self.next_sample:
-                        self.next_sample = now+self.cfg.interval
-                        self.sample()
-                    elif self.role == 'meter' and now>=getattr(self,'next_identity',0):
-                        if not self.simulation:
-                            identity=self.device.query('*IDN?').split(',')
-                            if len(identity)<2 or identity[1].strip().upper() not in ('2700','MODEL 2700'):
-                                raise RuntimeError('2700身份回读无效')
-                        self.next_identity=now+self.cfg.heartbeat_interval
+                    if self.role == 'meter':
+                        due = now >= self.next_sample
+                        # Continuous sampling has no idle slot for identity checks.
+                        if (self.scan or not due) and now >= getattr(self, 'next_identity', 0):
+                            if not self.simulation:
+                                identity = self.device.query('*IDN?').split(',')
+                                if len(identity)<2 or identity[1].strip().upper() not in ('2700','MODEL 2700'):
+                                    raise RuntimeError('2700身份回读无效')
+                            self.next_identity = now+self.cfg.heartbeat_interval
+                        if not self.halt.is_set() and (self.scan or due):
+                            self.next_sample = now+self.cfg.interval
+                            self.sample()
                     elif self.role != 'meter' and not self.drive_protection_fault and now>=self.next_probe:
                         self.next_probe = now+max(.1,self.cfg.interval)
                         if now>=getattr(self, 'next_identity', 0):

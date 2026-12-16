@@ -45,8 +45,8 @@ class FormMixin:
             except ValueError:
                 if key == 'reference_channel' and cfg.multirate:
                     raise ValueError('请重新选择冷头温度通道') from None
-                if key in getattr(self, 'rate_entries', {}):
-                    raise ValueError('采集间隔请填写以秒为单位的数字') from None
+                if key == 'scan_period_s':
+                    raise ValueError('采样周期请填写以秒为单位的数字') from None
                 raise
             if key == 'heater_control':
                 value = {'恒定电压': 'voltage', '恒定功率': 'power'}[value]
@@ -81,12 +81,24 @@ class FormMixin:
             self.channel_vars['lead_ohm'].set('0')
         self.lead_entry.configure(state='disabled' if wires == 4 else 'normal')
 
-    def refresh_fast_fields(self, *_):
-        channel = self.channel_vars['channel'].get()
-        enabled = (self.run_finished and not self.cold_head_combo.instate(['disabled'])
-                   and channel == self.variables['reference_channel'][0].get()
-                   and self.table.exists(channel))
-        self.rate_entries['fast_interval_s'].configure(state='normal' if enabled else 'disabled')
+    def refresh_scan_plan(self, *_):
+        from communication.multirate import scan_timing
+        channels = self.table.get_children()
+        try:
+            requested = float(self.variables['scan_period_s'][0].get())
+            timing = scan_timing(max(0, len(channels)-1), requested)
+        except ValueError:
+            self.scan_plan.set('请填写大于 0 且不超过 3600 秒的周期')
+            return
+        if self.cold_head_combo.get() not in channels:
+            text = '请选择冷头通道'
+        elif not timing.period_s:
+            text = '仅冷头连续采集，不分轮次'
+        elif requested < timing.minimum_s:
+            text = f'周期过短，自动延长至 {timing.period_s:g} s'
+        else:
+            text = f'整轮 {timing.period_s:g} s，余时连续快采'
+        self.scan_plan.set(text)
 
     def update_measurement_options(self, event=None):
         if not self.run_finished:
@@ -100,6 +112,7 @@ class FormMixin:
             self.cold_head_combo.configure(values=options)
             if self.cold_head_combo.get() not in options:
                 self.cold_head_combo.set('')
+            self.refresh_scan_plan()
         self.channel_combo.configure(values=allowed)
         if int(self.channel_vars['channel'].get()) not in allowed:
             self.channel_vars['channel'].set(str(allowed[0]))

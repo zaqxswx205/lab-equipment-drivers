@@ -32,51 +32,72 @@ def settings():
 def scan_times():
     plan = ColdHeadScan(settings())
     now, previous = 0., None
-    for i in range(950):
-        ch = plan.channel.channel
-        started = now
+    for i in range(2700):
+        ch = plan.start_read(now)[0].channel
         # Switching includes 0.5 s settling. No relay change on repeated 103.
         now += (.22 if previous == ch else {101:.87, 102:.85, 103:.93}[ch])
         now += .01 * math.sin(i)
         yield ch, now
         previous = ch
-        now = plan.advance(now, started)
+        plan.finish_read(now)
 
 
 class MultirateTests(TestCase):
     def test_automatic_sweep_and_deadlines(self):
         cfg = settings()
         timing = timing_for(cfg)
-        self.assertAlmostEqual(timing.period_s, 4.4)
-        self.assertAlmostEqual(timing.timeout_s, 5.)
-        self.assertAlmostEqual(scan_timing(8, 2.2, .3).timeout_s, 19.36)
-        self.assertAlmostEqual(scan_timing(2, .5, .5).period_s, 4.6)
-        self.assertEqual(scan_timing(0, 2.2, .3).timeout_s, 0.)
-        self.assertEqual(scan_timing(1, .5, 2.95).fast_s, 2.95)
-        self.assertEqual(scan_timing(1, .5, .1).fast_s, .2)
-        for key in ('fast_interval_s', 'slow_interval_s'):
-            for value in (-1., 0., math.nan, math.inf, 3601.):
-                with self.assertRaises(ValueError):
-                    replace(cfg, **{key: value}).validate()
-        with self.assertRaises(ValueError):
-            replace(cfg, fast_interval_s=3.4).validate()
+        self.assertEqual(timing.period_s, 5.)
+        self.assertEqual(timing.timeout_s, 5.6)
+        self.assertEqual(scan_timing(1, 5.).period_s, 5.)
+        self.assertEqual(scan_timing(3, 5.).period_s, 5.)
+        self.assertEqual(scan_timing(4, 5.).period_s, 5.9)
+        self.assertEqual(scan_timing(2, .5).period_s, 3.05)
+        self.assertEqual(scan_timing(0, 5.).timeout_s, 0.)
+        for value in (-1., 0., math.nan, math.inf, 3601.):
+            with self.assertRaisesRegex(ValueError, '采样周期'):
+                replace(cfg, scan_period_s=value).validate()
 
-    def test_spacing_includes_read_duration_and_extra_time_is_used_for_repeats(self):
-        plan = ColdHeadScan(replace(settings(), slow_interval_s=3., fast_interval_s=.4))
-        self.assertEqual(plan.channel.channel, 101)
-        self.assertEqual(plan.advance(.9, 0.), .9)
-        self.assertEqual(plan.channel.channel, 103)
-        self.assertAlmostEqual(plan.advance(1.8, .9), 2.03)
-        self.assertAlmostEqual(plan.advance(2.24, 2.03), 2.43)
-        self.assertAlmostEqual(plan.advance(2.6, 2.43), 2.83)
-        self.assertAlmostEqual(plan.advance(3., 2.83), 3.)
-        self.assertEqual(plan.channel.channel, 102)
+    def test_continuous_reads_and_actual_cycle_statistics(self):
+        plan = ColdHeadScan(settings())
+        for start, end, expected in [(0.,.9,101),(.9,1.8,102),(1.8,2.7,103),
+                                     (2.7,2.85,103),(2.85,4.95,103),(4.95,5.1,103)]:
+            channel, cycle = plan.start_read(start)
+            self.assertEqual(channel.channel, expected)
+            self.assertIsNone(cycle)
+            plan.finish_read(end)
+        channel, cycle = plan.start_read(5.1)
+        self.assertEqual(channel.channel, 101)
+        self.assertEqual(cycle['count'], 4)
+        self.assertAlmostEqual(cycle['period_s'], 5.1)
+        self.assertAlmostEqual(cycle['mean_gap'], .8)
+        self.assertAlmostEqual(cycle['max_gap'], 2.1)
+        self.assertEqual(plan.deadline, 10.)
+
+    def test_interleave_in_large_scan_and_after_long_switch(self):
+        cfg = settings()
+        cfg.channels.extend(replace(cfg.channels[0], channel=n) for n in (104,105,106))
+        for first, expected in [(.9,[101,102,103,104,105,103,106,103]),
+                                (1.3,[101,103,102,104,103,105,106,103])]:
+            plan = ColdHeadScan(cfg)
+            now = 0.
+            for i, ch in enumerate(expected):
+                self.assertEqual(plan.start_read(now)[0].channel, ch)
+                now += .9 if i else first
+                plan.finish_read(now)
+
+    def test_overrun_finishes_all_guards_then_resets_deadline(self):
+        plan = ColdHeadScan(settings())
+        for start, end, expected in [(0.,.9,101),(.9,6.,102),(6.,6.9,103)]:
+            self.assertEqual(plan.start_read(start)[0].channel, expected)
+            plan.finish_read(end)
+        self.assertEqual(plan.start_read(6.9)[0].channel, 101)
+        self.assertAlmostEqual(plan.deadline, 11.9)
 
     def test_timeout_scales_with_slow_inputs_but_cold_head_is_independent(self):
         cfg = settings()
         cfg.channels.append(replace(cfg.channels[0], channel=104))
         samples = {c.channel: (None, None, None, None, 10.) for c in cfg.channels}
-        samples[101] = (None, None, None, None, 4.)
+        samples[101] = (None, None, None, None, 5.)
         self.assertIsNone(stale_channel(cfg, samples, 10.))
         self.assertEqual(stale_channel(cfg, samples, 11.3), 101)
         samples[101] = samples[103]
@@ -95,13 +116,12 @@ class MultirateTests(TestCase):
             prev = None
             now = 0.
             for _ in range(450):
-                ch = plan.channel.channel
+                ch = plan.start_read(now)[0].channel
                 if ch == prev:
                     self.assertEqual(ch, selected)
-                started = now
                 now += .20 if prev == ch else .88
                 times[ch].append(now)
-                now = plan.advance(now, started)
+                plan.finish_read(now)
                 prev = ch
             self.assertTrue(all(times.values()))
             self.assertLess(max(np.diff(times[selected])),3.4)
@@ -121,10 +141,11 @@ class MultirateTests(TestCase):
             path.write_text(text.replace('[Settings]', '[Settings]\nfast_channel = 101'), encoding='utf-8')
             cfg = load_config(path)
             scan = ColdHeadScan(cfg)
-            scan.advance(.85)
-            self.assertEqual(scan.channel.channel, 103)
-            self.assertAlmostEqual(scan.advance(1.75), 1.88)
-            self.assertEqual(scan.channel.channel, 103)
+            self.assertEqual(scan.start_read(0.)[0].channel, 101)
+            scan.finish_read(.85)
+            self.assertEqual(scan.start_read(.85)[0].channel, 102)
+            scan.finish_read(1.7)
+            self.assertEqual(scan.start_read(1.7)[0].channel, 103)
             save_config(path, cfg)
             self.assertNotIn('fast_channel', path.read_text(encoding='utf-8'))
 
@@ -132,14 +153,14 @@ class MultirateTests(TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder)/'legacy.ini'
             save_config(path, settings())
-            text = path.read_text(encoding='utf-8').replace('fast_interval_s = 0.3',
-                'fast_wait_s = 0.1\nfast_burst = 3\nguard_period_s = 45\nguard_timeout_s = 60')
+            text = path.read_text(encoding='utf-8').replace('scan_period_s = 5.0',
+                'slow_interval_s = 2.2\nfast_interval_s = 0.3\nfast_wait_s = 0.1\nfast_burst = 3\nguard_period_s = 45\nguard_timeout_s = 60')
             path.write_text(text, encoding='utf-8')
             cfg = load_config(path)
-            self.assertAlmostEqual(cfg.fast_interval_s, .27)
+            self.assertAlmostEqual(cfg.scan_period_s, 4.4)
             self.assertAlmostEqual(timing_for(cfg).timeout_s, 5.)
             save_config(path, cfg)
-            for retired in ('fast_wait_s', 'fast_burst', 'guard_period_s', 'guard_timeout_s'):
+            for retired in ('slow_interval_s', 'fast_interval_s', 'fast_wait_s', 'fast_burst', 'guard_period_s', 'guard_timeout_s'):
                 self.assertNotIn(retired, path.read_text(encoding='utf-8'))
 
     def test_only_cold_head_samples_trigger_pid(self):
@@ -169,16 +190,14 @@ class MultirateTests(TestCase):
 
     def test_cadence_and_guard_priority(self):
         stamps = list(scan_times())
-        self.assertEqual([c for c,t in stamps[:3]], [101,103,103])
+        self.assertEqual([c for c,t in stamps[:4]], [101,102,103,103])
         for channel in (101,102,103):
             gaps = np.diff([t for c,t in stamps if c == channel])
-            self.assertLess(max(gaps), 3.4 if channel == 103 else 5.)
+            self.assertLess(max(gaps), 3.4 if channel == 103 else 5.6)
             if channel == 103:
-                self.assertAlmostEqual(gaps.mean(), 2.2 / 2, delta=.02)
-        scan = ColdHeadScan(settings())
-        scan.advance(1.)
-        self.assertEqual(scan.advance(4.5), 4.5)
-        self.assertEqual(scan.channel.channel, 102)
+                self.assertLess(gaps.mean(), .5)
+            else:
+                self.assertAlmostEqual(gaps.mean(), 5., delta=.01)
 
     def test_repeated_reference_reuses_only_checked_selection(self):
         meter = Meter.__new__(Meter)
@@ -210,7 +229,7 @@ class MultirateTests(TestCase):
                 sup.samples[103] = (None,None,None,None,6.)
                 self.assertEqual(stale_channel(cfg, sup.samples, 10.), 103)
                 sup.samples[103] = sup.samples[102]
-                sup.samples[101] = (None,None,None,None,4.9)
+                sup.samples[101] = (None,None,None,None,4.3)
                 sup.check_scan_age()
                 self.assertTrue(sup.shutdown.drive)
                 self.assertFalse(sup.controls.drive.is_set())
@@ -234,7 +253,7 @@ class MultirateTests(TestCase):
         self.assertFalse(ctrl.pi.net.enabled)
         self.assertFalse(ctrl.pi.raw)
 
-    def test_fast_fields_follow_any_cold_head_across_both_slots(self):
+    def test_period_tracks_channel_count_across_both_slots(self):
         with TemporaryDirectory() as folder:
             with patch('ui.app.BASE', Path(folder)):
                 app = App(start_camera=False, start_mqtt=False, no_load_home=BASE, multirate=True)
@@ -244,14 +263,11 @@ class MultirateTests(TestCase):
                     app.channel_combo.set(channel)
                     app.add_channel()
                     self.assertTrue(app.table.exists(channel))
-                self.assertAlmostEqual(timing_for(app.collect()).period_s, 17.6)
+                self.assertAlmostEqual(timing_for(app.collect()).period_s, 11.6)
                 for cold_head in ('103', '205', '112'):
                     app.cold_head_combo.set(cold_head)
-                    for channel in app.cfg.available_channels():
-                        app.channel_combo.set(str(channel))
-                        app.refresh_run_buttons()
-                        self.assertEqual(app.rate_entries['fast_interval_s'].instate(['disabled']),
-                                         str(channel) != cold_head, (cold_head, channel))
+                    self.assertIn('自动延长至 11.6 s', app.scan_plan.get())
+                    self.assertEqual(app.collect().scan_period_s, 5.)
                     self.assertEqual(app.collect().reference_channel, int(cold_head))
             finally:
                 app.destroy()
@@ -271,6 +287,42 @@ class MultirateTests(TestCase):
             finally:
                 app.destroy()
 
+    def test_poll_keeps_acquisition_cycles_separate_from_device_discovery(self):
+        with TemporaryDirectory() as folder:
+            with patch('ui.app.BASE', Path(folder)):
+                app = App(start_camera=False, start_mqtt=False, no_load_home=BASE, multirate=True)
+            try:
+                app.withdraw()
+                app.controls.start_acquisition()
+                app.run_finished = False
+                app.scan_cadence.set('上一轮')
+                previous_status = app.scan_status.get()
+                with (patch.object(app, 'retry_outlet_probe'), patch.object(app, 'retry_discovery'),
+                      patch.object(app, 'poll_curves'), patch.object(app, 'after') as schedule):
+                    # Meter ready, multiple complete sweeps, then reconnect.
+                    for count in (None, 14, 15, 13, None, 12):
+                        cycle = None if count is None else dict(
+                            period_s=4.4, count=count, mean_gap=.31, max_gap=2.64)
+                        app.events.put(('scan_cycle', cycle))
+                        app.events.put(('performance_stats', f'随后事件 {count}'))
+                        app.controls.ui_heartbeat = 0.
+                        app.poll()
+                        schedule.assert_any_call(100, app.poll)
+                        schedule.reset_mock()
+                        self.assertGreater(app.controls.ui_heartbeat, 0.)
+                        self.assertEqual(app.performance_stats.get(), f'随后事件 {count}')
+                        self.assertEqual(app.scan_status.get(), previous_status)
+                        self.assertEqual(app.last_scan_cycle, cycle)
+                        if cycle:
+                            self.assertIn(f'冷头 103 共 {count} 次', app.scan_cadence.get())
+                        else:
+                            self.assertEqual(app.scan_cadence.get(), '')
+                    app.events.put(('scan_error', '测试串口离线'))
+                    app.poll()
+                    self.assertIn('测试串口离线', app.scan_status.get())
+            finally:
+                app.destroy()
+
     def test_multirate_window_and_config(self):
         with TemporaryDirectory() as folder:
             with patch('ui.app.BASE', Path(folder)):
@@ -286,66 +338,43 @@ class MultirateTests(TestCase):
                 self.assertEqual(app.cold_head_combo.get(), '103')
                 tuning = app.cold_head_combo.master
                 self.assertEqual(tuning.cget('text'), '2700 采集与保护')
-                self.assertEqual(set(app.rate_entries), {'slow_interval_s', 'fast_interval_s'})
-                self.assertIs(app.rate_entries['slow_interval_s'].master, tuning)
-                slow_row = app.rate_entries['slow_interval_s'].grid_info()['row']
-                self.assertEqual(app.cold_head_combo.grid_info()['row'], slow_row + 1)
-                self.assertAlmostEqual(timing_for(app.collect()).period_s, 4.4)
-                row = app.lead_entry.master.pack_slaves()
-                upper = next(i for i, w in enumerate(row)
-                             if str(w.cget('textvariable')) == str(app.channel_vars['max_temperature']))
-                self.assertIs(row[upper+2], app.rate_entries['fast_interval_s'])
-                self.assertEqual(row[upper+3].cget('text'), '添加/更新')
-                def check_fast(state):
-                    self.assertEqual(str(app.rate_entries['fast_interval_s']['state']), state)
-                app.channel_combo.set('101')
-                check_fast('disabled')
-                app.table.selection_set('103')
-                app.select_channel()
-                check_fast('normal')
+                self.assertIs(app.period_entry.master, tuning)
+                self.assertFalse(hasattr(app, 'rate_entries'))
+                self.assertEqual(app.cold_head_combo.grid_info()['row'], app.period_entry.grid_info()['row'] + 1)
+                self.assertAlmostEqual(timing_for(app.collect()).period_s, 5.)
                 self.assertIn('可先点', app.system_text.get())
                 self.assertEqual(app.scan_cadence.get(), '')
                 self.assertEqual(app.performance_stats.get(), '')
-                app.show_sampling_hint('fast_interval_s')
-                self.assertIn('实际间隔', app.system_text.get())
-                self.assertEqual(app.collect().fast_interval_s, .3)
-                app.variables['fast_interval_s'][0].set('0')
-                with self.assertRaisesRegex(ValueError, '快采间隔'):
+                app.show_sampling_hint('scan_period_s')
+                self.assertIn('相邻两轮', app.system_text.get())
+                period = app.variables['scan_period_s'][0]
+                period.set('0')
+                with self.assertRaisesRegex(ValueError, '采样周期'):
                     app.collect()
-                values = dict(fast_interval_s=.27, slow_interval_s=2.8)
-                for name, value in values.items():
-                    entry = app.rate_entries[name]
-                    entry.delete(0, 'end')
-                    entry.insert(0, str(value))
+                period.set('1')
+                self.assertIn('自动延长至 3.05 s', app.scan_plan.get())
+                period.set('5.6')
                 app.save()
                 self.assertIn('配置已保存', app.system_text.get())
                 saved = load_config(app.path)
-                for name, value in values.items():
-                    self.assertEqual(getattr(saved, name), value)
+                self.assertEqual(saved.scan_period_s, 5.6)
                 self.assertAlmostEqual(timing_for(saved).timeout_s, 6.2)
-                app.channel_combo.set('102')
-                check_fast('disabled')
-                app.refresh_run_buttons()
-                check_fast('disabled')
                 app.cold_head_combo.set('102')
-                check_fast('normal')
                 self.assertEqual(app.collect().reference_channel, 102)
-                self.assertEqual(app.collect().fast_interval_s, .27)
                 app.cold_head_combo.set('103')
-                check_fast('disabled')
-                app.channel_combo.set('103')
-                check_fast('normal')
                 app.run_finished = False
                 app.refresh_run_buttons()
-                self.assertEqual(str(app.cold_head_combo['state']), 'disabled')
-                app.channel_combo.set('101')
-                app.channel_combo.set('103')
-                check_fast('disabled')
-                self.assertTrue(all(str(e['state']) == 'disabled' for e in app.rate_entries.values()))
+                self.assertTrue(app.cold_head_combo.instate(['disabled']))
+                self.assertTrue(app.period_entry.instate(['disabled']))
                 app.run_finished = True
                 app.refresh_run_buttons()
-                check_fast('normal')
+                self.assertFalse(app.period_entry.instate(['disabled']))
+                app.last_scan_cycle = dict(period_s=5.01, count=17, mean_gap=.29, max_gap=2.61)
                 app.history = {103: [(0.,), (.4,), (2.,)], 101: [(0.,), (4.3,)]}
+                app.update_scan_cadence()
+                self.assertIn('上轮 5.01 s  冷头 103 共 17 次', app.scan_cadence.get())
+                self.assertIn('平均 0.29 s  最长 2.61 s', app.scan_cadence.get())
+                app.last_scan_cycle = None
                 app.update_scan_cadence()
                 self.assertIn('平均 1.00 s', app.scan_cadence.get())
                 self.assertIn('101 4.30 s', app.scan_cadence.get())
@@ -364,7 +393,6 @@ class MultirateTests(TestCase):
                 app.table.delete('102')
                 app.update_measurement_options()
                 self.assertEqual(app.cold_head_combo.get(), '')
-                check_fast('disabled')
                 with self.assertRaisesRegex(ValueError, '冷头温度'):
                     app.collect()
                 app.cold_head_combo.set('103')
@@ -374,6 +402,31 @@ class MultirateTests(TestCase):
                     cfg.validate()
             finally:
                 app.destroy()
+
+    def test_continuous_meter_keeps_identity_probes_without_idle_sleep(self):
+        import queue
+        from communication.worker import DeviceLoop
+        events, halt, jobs = queue.Queue(), Event(), queue.Queue()
+        loop = DeviceLoop('meter', settings(), False, events, halt, Event(), {}, {})
+        device = loop.device = Mock()
+        clock = 0.
+        reads = []
+        def read(channel, stop):
+            nonlocal clock
+            reads.append((channel.channel, clock))
+            clock += .9 if len(reads) <= 3 else .13
+            if len(reads) == 20:
+                halt.set()
+            return 100., 5.
+        device.read.side_effect = read
+        device.query.return_value = 'KEITHLEY INSTRUMENTS INC.,MODEL 2700,123,B10'
+        with patch('communication.worker.time.monotonic', side_effect=lambda: clock), \
+                patch.object(jobs, 'get', wraps=jobs.get) as poll:
+            loop.run(jobs)
+        self.assertTrue(all(c.kwargs['timeout'] == 0 for c in poll.call_args_list))
+        self.assertEqual([ch for ch, t in reads[:4]], [101,102,103,103])
+        self.assertGreaterEqual(device.query.call_count, 2)
+        device.query.assert_called_with('*IDN?')
 
     def test_simulated_meter_does_not_duplicate_guard_samples(self):
         events = []
@@ -398,6 +451,16 @@ class MultirateTests(TestCase):
             self.assertFalse([v for k,v in events if k == 'alarm'])
             with next(Path(folder).glob('*.csv')).open(encoding='utf-8-sig') as f:
                 rows = list(csv.DictReader(f))
+            cycles = [v for k,v in events if k == 'scan_cycle' and v]
+            self.assertTrue(cycles)
+            self.assertAlmostEqual(cycles[0]['period_s'], 5., delta=.4)
+            # Shutdown can finish another read. Split at the next actual 101,
+            # not an assumed number of trailing rows.
+            starts = [r['通道101采样时间'] for r in rows if r['通道101采样时间']]
+            self.assertGreaterEqual(len(starts), 2)
+            stamps = [r['通道103采样时间'] for r in rows]
+            self.assertEqual(len(stamps), len(set(stamps)))
+            self.assertEqual(cycles[0]['count'], sum(t < starts[1] for t in stamps))
             self.assertGreaterEqual(len(rows), 8)
             self.assertGreaterEqual(min(counts.values()), 2)
             self.assertTrue(all(r['通道103采样时间'] for r in rows))

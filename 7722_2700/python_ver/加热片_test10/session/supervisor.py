@@ -264,6 +264,7 @@ class Supervisor:
                             self.samples.clear()
                             self.last_round = None
                             self.published_at.clear()
+                            self.emit('scan_cycle', None)
                         self.log_file.start(datetime.now())
                         self.emit('status','2700采集已开始（独立设备进程）')
                     else:
@@ -314,6 +315,8 @@ class Supervisor:
                         tolerance=max(.01,target*.01) if key=='voltage' else max(.02,target*self.cfg.power_tolerance_rel)
                         self.emit('heater_sample',dict(data['values'],control=self.cfg.heater_control,target=target,reached=abs(data['values'][key]-target)<=tolerance))
                         self.logger.log('HEATER '+json.dumps(data['values']))
+                elif kind=='scan_cycle':
+                    self.emit('scan_cycle', data)
                 elif kind=='sample':
                     c=next(c for c in self.cfg.channels if c.channel==data['channel'])
                     t=data['temperature']

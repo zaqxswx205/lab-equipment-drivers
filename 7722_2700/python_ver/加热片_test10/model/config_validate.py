@@ -17,7 +17,8 @@ def validate(self):
         raise ValueError('PID目标温度须大于0K，功率须满足0≤下限<上限')
     for k, v in asdict(self).items():
         if isinstance(v, (int, float)) and not math.isfinite(v):
-            raise ValueError(f'{k} 必须为有限数值')
+            label = '采样周期' if k == 'scan_period_s' else k
+            raise ValueError(f'{label} 必须为有限数值')
     if not .1 <= self.heartbeat_interval <= 60 or not 1 <= self.heartbeat_timeout <= 120:
         raise ValueError('心跳间隔须为0.1–60秒，主控心跳超时须为1–120秒')
     if not self.power_port.strip() or not self.meter_port.strip():
@@ -86,7 +87,7 @@ def validate(self):
         if self.heater_enabled or self.heater_temperature_enabled:
             raise ValueError('多速率无负载试验禁止加热')
         if self.interval != .5 or self.settle != .5 or self.nplc != 1.:
-            raise ValueError('本次多速率对照试验请保留通道间隔和稳定时间各 0.5 s、NPLC 1')
+            raise ValueError('本次多速率对照试验请保留驱动更新间隔和切换稳定时间各 0.5 s、NPLC 1')
     if self.heater_temperature_enabled:
         reference = next(c for c in self.channels if c.channel == self.reference_channel)
         if self.heater_trigger_action not in ('on', 'off'):

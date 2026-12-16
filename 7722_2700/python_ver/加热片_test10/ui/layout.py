@@ -11,22 +11,6 @@ from ui.status_view import StatusView
 
 
 class LayoutMixin:
-    def add_rate_field(self, parent, key, label, width, *, row=None):
-        value = getattr(self.cfg, key)
-        var = tk.StringVar(value=str(value))
-        self.variables[key] = (var, type(value))
-        caption = ttk.Label(parent, text=label)
-        entry = ttk.Entry(parent, textvariable=var, width=width)
-        if row is None:
-            caption.pack(side='left', padx=(6, 3))
-            entry.pack(side='left')
-        else:
-            caption.grid(row=row, column=0, sticky='w', padx=(0, 8), pady=2)
-            entry.grid(row=row, column=1, sticky='w', pady=2)
-        self.rate_entries[key] = entry
-        entry.bind('<FocusIn>', lambda _: self.show_sampling_hint(key))
-        entry.bind('<FocusOut>', lambda _: self.show_sampling_hint())
-
     def build(self):
         self.performance_status = tk.StringVar(value='')
         self.performance_stats = tk.StringVar(value='')
@@ -91,12 +75,9 @@ class LayoutMixin:
         for group, key, label in FIELDS:
             if self.cfg.multirate and key == 'interval':
                 # The 0.5 s drive tick remains separate from meter scheduling.
-                self.rate_entries = {}
-                self.add_rate_field(tuning, 'slow_interval_s', '慢采间隔(s)', 10, row=counts[group])
-                counts[group] += 1
-                continue
+                key, label = 'scan_period_s', '采样周期(s)'
             if self.cfg.multirate and key == 'reference_channel':
-                label = '冷头温度'
+                label = '冷头通道'
             i = counts[group]
             counts[group] += 1
             frame = groups[group]
@@ -128,6 +109,10 @@ class LayoutMixin:
             else:
                 widget = ttk.Combobox(frame, textvariable=var, values=('AC', 'DC'), width=10, state='readonly') if key == 'mode' else ttk.Entry(frame, textvariable=var, width=10)
                 widget.grid(row=i, column=1, sticky='w', pady=2)
+            if key == 'scan_period_s':
+                self.period_entry = widget
+                widget.bind('<FocusIn>', lambda _: self.show_sampling_hint('scan_period_s'))
+                widget.bind('<FocusOut>', lambda _: self.show_sampling_hint())
             if key in ('heater_max_voltage', 'heater_power'):
                 self.heater_target_entries[key] = widget
             if self.cfg.multirate and key == 'settle':
@@ -142,6 +127,11 @@ class LayoutMixin:
         ttk.Combobox(tuning, textvariable=self.variables['heater_trigger_action'][0], values=('到温度开启', '到温度关闭'),
                      state='readonly', width=10).grid(row=counts['2700 采集与保护'], column=1, sticky='w', pady=2)
         counts['2700 采集与保护'] += 1
+        if self.cfg.multirate:
+            self.scan_plan = tk.StringVar()
+            ttk.Label(tuning, textvariable=self.scan_plan, wraplength=245, foreground='#105a78').grid(
+                row=counts['2700 采集与保护'], column=0, columnspan=2, sticky='w')
+            counts['2700 采集与保护'] += 1
         self.update_heater_mode()
         for group, frame in groups.items():
             frame.rowconfigure(tuple(range(counts[group])), weight=int(frame is not control), uniform='settings')
@@ -262,6 +252,7 @@ class LayoutMixin:
                         label.pack_forget()
                 variable.trace_add('write', sync)
             if self.cfg.multirate:
+                self.last_scan_cycle = None
                 self.scan_cadence = tk.StringVar()
                 live_label(self.scan_cadence)
             live_label(self.performance_stats, foreground='#105a78')
@@ -332,8 +323,6 @@ class LayoutMixin:
                 self.channel_name_entry = w
             elif key == 'sensor_curve':
                 w.bind('<<ComboboxSelected>>', self.update_curve_editor)
-        if self.cfg.multirate:
-            self.add_rate_field(fields, 'fast_interval_s', '快采间隔(s)', 6)
         ttk.Button(fields, text='添加/更新', command=self.add_channel).pack(side='left', padx=6)
         ttk.Button(fields, text='删除所选', command=self.remove_channel).pack(side='left')
         self.table = ttk.Treeview(channel_frame, columns=('channel', 'name', 'sensor_type', 'sensor_curve', 'module', 'wires', 'pair', 'lead', 'min_temperature', 'max_temperature', 'resistance', 'temp'), show='headings', height=3)
@@ -348,9 +337,8 @@ class LayoutMixin:
             self.table.insert('', 'end', iid=str(c.channel), values=(c.channel, c.name, c.sensor_type.capitalize(), CURVE_LABELS[c.sensor_curve], module, wires, '--', c.lead_ohm, round(c.min_temperature+273.15, 10), round(c.max_temperature+273.15, 10), '--', '--'))
         self.update_measurement_options()
         if self.cfg.multirate:
-            self.channel_vars['channel'].trace_add('write', self.refresh_fast_fields)
-            self.variables['reference_channel'][0].trace_add('write', self.refresh_fast_fields)
-            self.refresh_fast_fields()
+            for key in ('scan_period_s', 'reference_channel'):
+                self.variables[key][0].trace_add('write', self.refresh_scan_plan)
         self.bind_channel_name_editor()
         self.preview_profile()
         self.messages = deque(maxlen=600)

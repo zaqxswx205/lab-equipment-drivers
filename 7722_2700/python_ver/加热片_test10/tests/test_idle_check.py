@@ -43,23 +43,23 @@ class IdleCheckTests(TestCase):
         app.channel_combo.set('103')
         for widget in (app.data_directory_entry, app.choose_data_directory_button,
                        app.run_profile_button, app.cold_head_combo, app.scan_button,
-                       app.acquisition_button, *app.rate_entries.values()):
+                       app.acquisition_button, app.period_entry):
             self.assertFalse(widget.instate(['disabled']))
-        app.variables['slow_interval_s'][0].set('2.7')
+        app.variables['scan_period_s'][0].set('2.7')
         app.save()
-        app.variables['slow_interval_s'][0].set('2.9')
+        app.variables['scan_period_s'][0].set('2.9')
         app.save()
-        app.variables['slow_interval_s'][0].set('3.1')
+        app.variables['scan_period_s'][0].set('3.1')
         self.assertFalse(app.path.exists())
         self.finish()
-        self.assertEqual(load_config(app.path).slow_interval_s, 2.9)
-        self.assertEqual(app.variables['slow_interval_s'][0].get(), '3.1')
+        self.assertEqual(load_config(app.path).scan_period_s, 2.9)
+        self.assertEqual(app.variables['scan_period_s'][0].get(), '3.1')
         self.thread.assert_not_called()
 
     def test_acquisition_waits_and_uses_latest_edits_once(self):
         app = self.ui
         app.acquisition_button.invoke()
-        app.variables['slow_interval_s'][0].set('2.6')
+        app.variables['scan_period_s'][0].set('2.6')
         app.variables['data_directory'][0].set(str(app.path.parent))
         app.retry_outlet_probe()
         self.probe.assert_called_once()
@@ -69,7 +69,7 @@ class IdleCheckTests(TestCase):
         self.finish()
         self.meter.assert_called_once()
         self.thread.return_value.start.assert_called_once()
-        self.assertEqual(app.cfg.slow_interval_s, 2.6)
+        self.assertEqual(app.cfg.scan_period_s, 2.6)
         self.assertEqual(app.cfg.data_directory, str(app.path.parent))
         self.assertTrue(app.acquisition_busy)
         self.assertTrue(app.cold_head_combo.instate(['disabled']))
@@ -150,7 +150,7 @@ class IdleCheckTests(TestCase):
         app.scanning = True
         app.refresh_run_buttons()
         for widget in (app.data_directory_entry, app.cold_head_combo, app.run_profile_button,
-                       app.acquisition_button, app.rate_entries['slow_interval_s']):
+                       app.acquisition_button, app.period_entry):
             self.assertTrue(widget.instate(['disabled']))
         app.toggle_acquisition()
         self.meter.assert_not_called()
