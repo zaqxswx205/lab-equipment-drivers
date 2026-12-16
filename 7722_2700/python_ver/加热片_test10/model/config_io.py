@@ -83,6 +83,14 @@ def load_config(path):
             channel.max_temperature = min(channel.max_temperature, round(high-273.15, 10))
     if not p.has_option('Settings', 'reference_channel') and p.has_option('Settings', 'control_channel'):
         c.reference_channel = p.getint('Settings', 'control_channel')
+    # The former wait was added after a read. Convert it to an approximate
+    # read-to-read interval. Old manual timeouts and burst limits are retired.
+    if c.multirate and not p.has_option('Settings', 'fast_interval_s') and p.has_option('Settings', 'fast_wait_s'):
+        from communication.multirate import MAX_FAST_S, REPEAT_READ_S
+        wait = p.getfloat('Settings', 'fast_wait_s')
+        if not 0 <= wait < 3.4:
+            raise ValueError('旧版快采等待时间无效')
+        c.fast_interval_s = min(MAX_FAST_S, round(wait + REPEAT_READ_S, 6))
     c.pid_max_power = c.max_power
     c.validate()
     return c

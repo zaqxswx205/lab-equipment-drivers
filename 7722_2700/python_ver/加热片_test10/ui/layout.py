@@ -89,6 +89,15 @@ class LayoutMixin:
         counts['7722 加热负载'] = 2
         defaults = Config()
         for group, key, label in FIELDS:
+            if self.cfg.multirate and key == 'interval':
+                # The 0.5 s drive tick remains separate from meter scheduling.
+                self.rate_entries = {}
+                self.add_rate_field(tuning, 'slow_interval_s', '慢采间隔(s)', 10, row=counts[group])
+                self.scan_plan_text = tk.StringVar()
+                ttk.Label(tuning, textvariable=self.scan_plan_text, justify='left').grid(
+                    row=counts[group]+1, rowspan=2, column=0, columnspan=2, sticky='w', pady=2)
+                counts[group] += 3
+                continue
             if self.cfg.multirate and key == 'reference_channel':
                 label = '冷头温度'
             i = counts[group]
@@ -124,12 +133,8 @@ class LayoutMixin:
                 widget.grid(row=i, column=1, sticky='w', pady=2)
             if key in ('heater_max_voltage', 'heater_power'):
                 self.heater_target_entries[key] = widget
-            if self.cfg.multirate and key == 'interval':
-                self.rate_entries = {}
-                for rate_key, caption in (('guard_period_s', '普通通道轮询目标(s)'),
-                                          ('guard_timeout_s', '非参考通道超时(s)')):
-                    self.add_rate_field(tuning, rate_key, caption, 10, row=counts[group])
-                    counts[group] += 1
+            if self.cfg.multirate and key == 'settle':
+                widget.configure(state='readonly')
         self.variables['max_power'][0].trace_add('write', self.sync_pid_max_power)
         self.sync_pid_max_power()
         self.variables['heater_temperature_enabled'] = (tk.StringVar(value=str(self.cfg.heater_temperature_enabled)), bool)
@@ -331,8 +336,7 @@ class LayoutMixin:
             elif key == 'sensor_curve':
                 w.bind('<<ComboboxSelected>>', self.update_curve_editor)
         if self.cfg.multirate:
-            self.add_rate_field(fields, 'fast_wait_s', '快采等待(s)', 5)
-            self.add_rate_field(fields, 'fast_burst', '连采次数', 4)
+            self.add_rate_field(fields, 'fast_interval_s', '快采间隔(s)', 6)
         ttk.Button(fields, text='添加/更新', command=self.add_channel).pack(side='left', padx=6)
         ttk.Button(fields, text='删除所选', command=self.remove_channel).pack(side='left')
         self.table = ttk.Treeview(channel_frame, columns=('channel', 'name', 'sensor_type', 'sensor_curve', 'module', 'wires', 'pair', 'lead', 'min_temperature', 'max_temperature', 'resistance', 'temp'), show='headings', height=3)
@@ -347,6 +351,8 @@ class LayoutMixin:
             self.table.insert('', 'end', iid=str(c.channel), values=(c.channel, c.name, c.sensor_type.capitalize(), CURVE_LABELS[c.sensor_curve], module, wires, '--', c.lead_ohm, round(c.min_temperature+273.15, 10), round(c.max_temperature+273.15, 10), '--', '--'))
         self.update_measurement_options()
         if self.cfg.multirate:
+            for key in ('slow_interval_s', 'fast_interval_s', 'reference_channel'):
+                self.variables[key][0].trace_add('write', self.refresh_scan_plan)
             self.channel_vars['channel'].trace_add('write', self.refresh_fast_fields)
             self.variables['reference_channel'][0].trace_add('write', self.refresh_fast_fields)
             self.refresh_fast_fields()

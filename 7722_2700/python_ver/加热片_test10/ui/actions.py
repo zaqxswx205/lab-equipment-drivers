@@ -522,8 +522,7 @@ class ActionsMixin:
             entry.configure(state='readonly' if self.drive_limits_pending else 'normal')
         if hasattr(self, 'cold_head_combo'):
             self.cold_head_combo.configure(state='disabled' if settings_locked else 'readonly')
-            for key in ('guard_period_s', 'guard_timeout_s'):
-                self.rate_entries[key].configure(state=state)
+            self.rate_entries['slow_interval_s'].configure(state=state)
             self.refresh_fast_fields()
         for combo in self.measurement_combos.values():
             combo.configure(state='disabled' if live or not self.run_finished else 'readonly')

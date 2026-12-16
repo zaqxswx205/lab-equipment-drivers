@@ -238,6 +238,7 @@ class DeviceLoop:
             time.sleep(float(self.options['block_io']))
         if self.options.get('communication_fault'):
             raise TimeoutError('测试：2700无响应')
+        started_at = time.monotonic()
         resistance, temperature = self.device.read(channel, self.halt)
         if 'temperature_c' in self.options or self.simulation and self.options.get('temperature_file'):
             from model.pt100 import resistance as to_resistance
@@ -252,7 +253,7 @@ class DeviceLoop:
                   stamp=datetime.now(), at=at, last=(channel.channel == self.cfg.reference_channel
                                                     if self.scan else self.index == len(self.channels)-1))
         if self.scan:
-            self.next_sample = self.scan.advance(at)
+            self.next_sample = self.scan.advance(at, started_at)
         else:
             self.index = (self.index+1)%len(self.channels)
 

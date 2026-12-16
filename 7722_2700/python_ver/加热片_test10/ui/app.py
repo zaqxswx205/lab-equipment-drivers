@@ -78,6 +78,11 @@ class App(OutletMixin, ScanMixin, LayoutMixin, FormMixin, ActionsMixin, EventsMi
             else:
                 self.cfg = load_config(self.path) if self.path.exists() else Config()
             self.cfg.multirate = multirate
+            if multirate and not self.path.exists():
+                # A normal-mode configuration can have a different drive tick
+                # and meter setup. The scan budget uses these fixed settings.
+                self.cfg.interval = self.cfg.settle = .5
+                self.cfg.nplc = 1.
         except Exception as exc:
             if self.no_load_test:
                 self.destroy()

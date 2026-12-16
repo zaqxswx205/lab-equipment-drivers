@@ -81,14 +81,8 @@ def validate(self):
     if self.reference_channel not in [c.channel for c in self.channels]:
         raise ValueError('冷头温度通道必须是已添加的采集通道' if self.multirate else '参考温度通道必须是已添加的采集通道')
     if self.multirate:
-        if not 0 <= self.fast_wait_s < 3.4:
-            raise ValueError('快采等待时间须非负，且小于冷头温度通道超时 3.4 秒')
-        if type(self.fast_burst) is not int or self.fast_burst < 1:
-            raise ValueError('连续快采次数必须是正整数')
-        if self.guard_period_s <= 0:
-            raise ValueError('普通通道轮询目标必须大于 0 秒')
-        if self.guard_timeout_s <= 0:
-            raise ValueError('非参考通道超时必须是正数')
+        from communication.multirate import timing_for
+        timing_for(self)
         if self.heater_enabled or self.heater_temperature_enabled:
             raise ValueError('多速率无负载试验禁止加热')
         if self.interval != .5 or self.settle != .5 or self.nplc != 1.:
