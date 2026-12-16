@@ -20,6 +20,14 @@ def selected_device_description(record, key):
 
 class ScanMixin(BindingMixin):
     def scan_devices(self):
+        check = getattr(self, 'idle_check', None)
+        if check and not self.closing:
+            if check.start:
+                self.status.set('已有启动请求，请先取消等待启动。')
+            else:
+                check.open_devices = True
+                self.status.set('巡检结束后打开设备配置。')
+            return
         if (self.scanning or self.closing or getattr(self, 'outlet_busy', False)
                 or not self.run_finished or (self.worker and self.worker.is_alive())):
             return
@@ -96,7 +104,7 @@ class ScanMixin(BindingMixin):
 
     def retry_discovery(self):
         """Retry only while serial ports cannot be owned by a running session."""
-        if (self.closing or self.scanning or not self.run_finished or
+        if (self.closing or self.scanning or not self.run_finished or getattr(self, '_starting_session', False) or
                 getattr(self, 'outlet_busy', False) or getattr(self, 'outlet_probe', None) or
                 (self.worker and self.worker.is_alive()) or
                 time.monotonic() < getattr(self, 'scan_retry_at', float('inf'))):

@@ -170,7 +170,10 @@ class App(OutletMixin, ScanMixin, LayoutMixin, FormMixin, ActionsMixin, EventsMi
 
     def close(self):
         self.commit_channel_name()
-        if self.scanning:
+        if self.idle_check is not None:
+            self.cancel_waiting_start()
+            self.idle_check.open_devices = False
+        elif self.scanning:
             job = getattr(self, 'discovery_job', None)
             if job:
                 job.cancel()

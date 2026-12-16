@@ -23,7 +23,7 @@ class ActionsMixin:
         return not self.run_finished or bool(self.worker and self.worker.is_alive())
 
     def idle(self):
-        if self.scanning:
+        if self.scanning and self.idle_check is None:
             notices.warning(self, '扫描中', '请等待设备识别完成。')
             return False
         if self.session_active():
@@ -50,14 +50,22 @@ class ActionsMixin:
         cfg.validate()
         return cfg
 
+    def save_idle_config(self, cfg):
+        save_config(self.path, cfg)
+        self.cfg = cfg
+        self.update_reference_readout()
+        self.preview_profile()
+        self.status.set('配置已保存。')
+
     def save(self):
         if self.idle():
             try:
-                self.cfg = self.collect()
-                self.update_reference_readout()
-                save_config(self.path, self.cfg)
-                self.preview_profile()
-                self.status.set('配置已保存。')
+                cfg = self.collect()
+                if self.idle_check is not None:
+                    self.idle_check.save_cfg = cfg
+                    self.status.set('配置已暂存，串口巡检结束后保存。')
+                    return
+                self.save_idle_config(cfg)
             except Exception as exc:
                 notices.error(self, '配置错误', str(exc))
         elif (not self.scanning and not self.closing and not self.off_failed
@@ -73,6 +81,48 @@ class ActionsMixin:
             except Exception as exc:
                 notices.error(self, '配置错误', str(exc))
 
+    def finish_idle_check(self, check, identity, error):
+        if self.idle_check is not check:
+            return
+        self.idle_check = None
+        self.scanning = False
+        if self.session_active():
+            return
+        if check.save_cfg is not None:
+            try:
+                self.save_idle_config(check.save_cfg)
+            except Exception as exc:
+                self.closing = False
+                notices.error(self, '配置保存失败，取消待执行操作', str(exc))
+                self.refresh_run_buttons()
+                return
+        if self.closing:
+            return
+        if check.open_devices:
+            self.status.set('巡检完成。')
+            self.scan_devices()
+        elif check.start:
+            row = self.bindings.get(check.device)
+            if (error or not identity or not row or row.get('identity') != identity
+                    or row.get('port') != check.port or not self.current_assignment(row)
+                    or self.outlet_states.get(check.device) == 0):
+                self.status.set(f'{check.port} 巡检未通过或设备已改变，已取消启动。')
+            elif self.off_failed or self.outlet_busy or self.outlet_probe:
+                self.status.set('设备状态已变化，已取消启动。')
+            else:
+                self.status.set('巡检完成。')
+                self.start_part(*check.start)
+        self.refresh_run_buttons()
+
+    def cancel_waiting_start(self, part=None):
+        check = self.idle_check
+        if check and check.start and (part is None or check.start[0] == part):
+            check.start = None
+            self.status.set('已取消等待启动。')
+            self.refresh_run_buttons()
+            return True
+        return False
+
     def update_heater_link(self):
         if self.heater_link.get():
             self.controls.heater_link.set()
@@ -83,9 +133,12 @@ class ActionsMixin:
         self.refresh_run_buttons()
 
     def toggle_heater(self):
+        if self.cancel_waiting_start('heater'):
+            return
         self.stop_heater() if self.heater_busy else self.start_part('heater')
 
     def stop_heater(self):
+        self.cancel_waiting_start('heater')
         if getattr(self.controls, 'performance', None) and not self.run_finished:
             self.controls.drive.clear()
         self.controls.heater.clear()
@@ -94,6 +147,8 @@ class ActionsMixin:
         self.refresh_run_buttons()
 
     def toggle_acquisition(self):
+        if self.cancel_waiting_start('acquisition'):
+            return
         self.stop_acquisition() if self.acquisition_busy else self.start_part('acquisition')
 
     def next_stage(self):
@@ -108,6 +163,8 @@ class ActionsMixin:
                 performance.advance()
 
     def toggle_drive(self):
+        if self.cancel_waiting_start('drive'):
+            return
         self.stop_drive() if self.drive_busy else self.start_part('drive')
 
     def rollback_stage(self):
@@ -123,6 +180,8 @@ class ActionsMixin:
         self.controls.rollback(index)
 
     def toggle_profile(self):
+        if self.cancel_waiting_start('drive'):
+            return
         self.stop_drive() if self.drive_busy else self.start_part('drive', use_profile=True)
 
     def can_adjust_manual_power(self):
@@ -180,6 +239,15 @@ class ActionsMixin:
         self.refresh_run_buttons()
 
     def start_part(self, part, use_profile=False, pid_settings=None):
+        if getattr(self, '_starting_session', False):
+            return
+        self._starting_session = True
+        try:
+            self._start_part(part, use_profile, pid_settings)
+        finally:
+            self._starting_session = False
+
+    def _start_part(self, part, use_profile, pid_settings):
         if getattr(self, 'no_load_test', False) and (part == 'heater' or (part == 'drive' and not use_profile)):
             self.report_status('无负载试验已禁用加热与手动驱动，请点击“运行驱动方案”。', 'warning')
             return
@@ -200,8 +268,6 @@ class ActionsMixin:
         if not self.run_finished and performance and performance.phase not in ('aborted','complete'):
             notices.warning(self, '性能点测试中', '请使用“下一阶段”或停止整轮驱动。')
             return
-        if self.scanning:
-            return
         if part == 'heater' and self.heater_link.get() and not (self.controls.drive.is_set() and self.controls.drive_ready.is_set()):
             self.heater_readout.set('加热联动保护：请先开启7722交流驱动输出。')
             return
@@ -213,6 +279,18 @@ class ActionsMixin:
             notices.error(self, '输出状态未确认', '请手动确认电源输出已关闭，检查通信后重启软件。')
             return
         if getattr(self, '_parameter_confirmation_open', False):
+            return
+        if self.scanning:
+            check = self.idle_check
+            if check is not None:
+                if check.start or check.open_devices:
+                    self.status.set('已有操作等待巡检结束，请先取消或等待完成。')
+                    return
+                # Keep edits in the form. Re-enter the full validation and
+                # confirmation path only after the probe releases the port.
+                check.start = (part, use_profile, pid_settings)
+                self.status.set(f'{check.port} 正在巡检，结束后按界面参数启动。再次点击可取消。')
+                self.refresh_run_buttons()
             return
         new_session = self.run_finished
         validating_profile = False
@@ -419,6 +497,7 @@ class ActionsMixin:
         self.refresh_run_buttons()
 
     def stop_drive(self):
+        self.cancel_waiting_start('drive')
         if self.drive_busy and getattr(self, 'drive_source', None) == 'profile':
             self.stop(keep_acquisition_until_power_off=True)
             return
@@ -432,6 +511,7 @@ class ActionsMixin:
         self.refresh_run_buttons()
 
     def stop_acquisition(self):
+        self.cancel_waiting_start('acquisition')
         if getattr(self.controls, 'performance', None) and not self.run_finished:
             self.stop()
             return
@@ -453,6 +533,7 @@ class ActionsMixin:
         self.refresh_run_buttons()
 
     def stop(self, *, keep_acquisition_until_power_off=False):
+        self.cancel_waiting_start()
         self.stop_event.set()
         self.controls.heater.clear()
         if not keep_acquisition_until_power_off:
@@ -480,9 +561,10 @@ class ActionsMixin:
         if hasattr(self, 'pid_stop_button'):
             self.pid_stop_button.configure(state='normal' if getattr(self, 'pid_active', False) and not self.closing else 'disabled')
         live = bool(self.worker and self.worker.is_alive())
-        settings_locked = self.scanning or live or not self.run_finished or self.closing or self.off_failed
+        blocking_scan = self.scanning and self.idle_check is None
+        settings_locked = blocking_scan or live or not self.run_finished or self.closing or self.off_failed
         state = 'disabled' if settings_locked else 'normal'
-        self.scan_button.configure(state='disabled' if self.scanning or live or not self.run_finished or self.closing or self.outlet_busy else 'normal')
+        self.scan_button.configure(state='disabled' if blocking_scan or live or not self.run_finished or self.closing or self.outlet_busy else 'normal')
         if self.scan_window_open():
             self.scan_advanced_button.configure(state='normal' if self.scan_available() else 'disabled')
             self.update_bind_button()
@@ -495,7 +577,7 @@ class ActionsMixin:
             requested = getattr(self.controls, part).is_set()
             label = {'acquisition': '采集', 'drive': '驱动', 'heater': '加热'}[part]
             text = ('停止'+label if requested else '正在停止'+label+'…') if busy else '开始'+label
-            blocked = self.scanning or self.closing or settling or (busy and not requested) or (part in ('drive', 'heater') and self.off_failed)
+            blocked = blocking_scan or self.closing or settling or (busy and not requested) or (part in ('drive', 'heater') and self.off_failed)
             if (self.run_finished or part in ('drive', 'heater')) and not busy and (self.outlet_busy or self.outlet_probe):
                 blocked = True
             if part == 'acquisition' and busy and (self.heater_busy or self.controls.heater.is_set() or self.controls.heater_pending.is_set()):
@@ -518,6 +600,10 @@ class ActionsMixin:
                 self.run_profile_button.configure(text='停止驱动方案', state='normal')
         if getattr(self, 'no_load_test', False) and not self.drive_busy:
             self.drive_button.configure(state='disabled')
+        if self.idle_check and self.idle_check.start:
+            part, profile, _ = self.idle_check.start
+            button = self.run_profile_button if profile else getattr(self, part+'_button')
+            button.configure(text='取消等待启动')
         for entry, _ in self.drive_limit_entries.values():
             entry.configure(state='readonly' if self.drive_limits_pending else 'normal')
         if hasattr(self, 'cold_head_combo'):

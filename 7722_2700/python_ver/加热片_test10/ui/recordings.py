@@ -9,7 +9,7 @@ from model.config_io import recording_path
 
 class RecordingsMixin:
     def choose_data_directory(self):
-        if self.closing or self.scanning or not self.run_finished or (self.worker and self.worker.is_alive()):
+        if self.closing or (self.scanning and self.idle_check is None) or not self.run_finished or (self.worker and self.worker.is_alive()):
             return
         folder = recording_path(replace(self.cfg, data_directory=self.variables['data_directory'][0].get()))
         selected = filedialog.askdirectory(parent=self, title='选择数据保存目录',

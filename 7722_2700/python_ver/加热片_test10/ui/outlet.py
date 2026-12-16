@@ -14,10 +14,21 @@ from communication.identity_probe import probe_identity
 from communication.local_broker import USERNAME, installation_password, local_addresses
 from communication.broker_service import BrokerService
 from communication.mqtt_outlet import DEVICE, Settings, broker_devices, connection, device_topics, discover, power_cycle
+from model.config import Config
 from ui.constants import BASE
 
 ROLES = {'power_port': '交流驱动 AC', 'heater_port': '加热 DC', 'meter_port': '2700 采集'}
 MODES = {'power_port': 'AC', 'heater_port': 'DC'}
+
+
+@dataclass
+class IdleCheck:
+    """Pending UI work belongs to one read-only port check only."""
+    device: str
+    port: str
+    save_cfg: Config | None = None
+    start: tuple | None = None
+    open_devices: bool = False
 
 
 @dataclass
@@ -83,6 +94,8 @@ def read_panel_locations(saved, bindings=None):
 
 
 class OutletMixin:
+    idle_check = None
+
     def init_outlet(self, start_mqtt=True):
         self.local_broker = None
         self.broker_error = ''
@@ -808,7 +821,14 @@ class OutletMixin:
                 self.scan_hint.set(message)
         elif kind in ('outlet_idle_check', 'outlet_probe_result', 'outlet_idle_probe_result'):
             port, identity, error = value
-            if kind != 'outlet_probe_result':
+            check = self.idle_check if kind == 'outlet_idle_check' else None
+            if check is not None:
+                if check.port != port:
+                    return
+                # Keep serial ownership through this event batch. Resume outside
+                # poll() so a modal confirmation can run the regular Tk loop.
+                self.after_idle(self.finish_idle_check, check, identity, error)
+            elif kind != 'outlet_probe_result':
                 self.scanning = False
             device = self.bound_device(port)
             if not device:
@@ -843,7 +863,7 @@ class OutletMixin:
         return row.get('key') and self.variables[row['key']][0].get().strip().upper() == row['port']
 
     def retry_outlet_probe(self):
-        if self.closing or self.scanning:
+        if self.closing or self.scanning or (not self.session_active() and getattr(self, '_starting_session', False)):
             return
         monitoring = (self.outlet.configuration_recovery if not self.session_active() and self.scan_window_open()
                       else self.outlet.enabled)
@@ -875,7 +895,12 @@ class OutletMixin:
             state.check_at = now + 10
             event = 'outlet_idle_probe_result' if job else 'outlet_idle_check'
             self.scanning = True
-            probe_identity(port, row['baud'], row['identity'], lambda identity, error, p=port, e=event:
-                           self.events.put((e, (p, identity, error))), key=row['key'], flow=row.get('flow', 'none'))
+            if not job:
+                self.idle_check = IdleCheck(device, port)
+            try:
+                probe_identity(port, row['baud'], row['identity'], lambda identity, error, p=port, e=event:
+                               self.events.put((e, (p, identity, error))), key=row['key'], flow=row.get('flow', 'none'))
+            except Exception as exc:
+                self.events.put((event, (port, '', str(exc))))
             return
 

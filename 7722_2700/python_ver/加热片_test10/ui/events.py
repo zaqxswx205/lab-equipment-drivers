@@ -454,7 +454,7 @@ class EventsMixin:
         self.poll_curves()
         self.retry_outlet_probe()
         self.retry_discovery()
-        if self.closing and not self.outlet_busy and (not self.worker or not self.worker.is_alive()):
+        if self.closing and self.idle_check is None and not self.outlet_busy and (not self.worker or not self.worker.is_alive()):
             if self.off_failed and not getattr(self, 'scan_uncertain', {}):
                 self.closing = False
                 notices.error(self, '输出状态未确认', '请手动关闭电源并检查通信；窗口保留报警。')
