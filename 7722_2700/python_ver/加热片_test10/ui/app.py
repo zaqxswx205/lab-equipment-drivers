@@ -29,10 +29,9 @@ from ui.outlet import OutletMixin
 
 
 class App(OutletMixin, ScanMixin, LayoutMixin, FormMixin, ActionsMixin, EventsMixin, PlotMixin, DialogMixin, RecordingsMixin, ChannelNamesMixin, PIDMixin, tk.Tk):
-    def __init__(self, start_camera=True, start_mqtt=True, *, no_load_home=None, multirate=False):
+    def __init__(self, start_camera=True, start_mqtt=True, *, no_load_test=False, multirate=False):
         super().__init__()
-        self.no_load_test = no_load_home is not None
-        self.outlet_home = no_load_home or BASE
+        self.no_load_test = no_load_test or multirate
         self.title('多速率采集 ｜ 100 K 无负载 ｜ 加热已禁用' if multirate else
                    '100 K 无负载试验 ｜ 加热已禁用' if self.no_load_test else '制冷机交流驱动与温度采集')
         self.geometry('1480x985')
@@ -71,7 +70,7 @@ class App(OutletMixin, ScanMixin, LayoutMixin, FormMixin, ActionsMixin, EventsMi
                           'config_no_load.ini' if self.no_load_test else 'config.ini')
         try:
             if self.no_load_test:
-                self.cfg = load_config(self.path if self.path.exists() else no_load_home/'config.ini')
+                self.cfg = load_config(self.path if self.path.exists() else BASE/'config.ini')
                 self.cfg.profile_file = 'AI_100K_0W.ini'
                 self.cfg.heater_enabled = self.cfg.heater_temperature_enabled = False
                 self.cfg.heater_power = self.cfg.heater_voltage = 0.

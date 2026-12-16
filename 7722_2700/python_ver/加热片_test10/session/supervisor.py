@@ -6,7 +6,7 @@ import json
 import time
 
 from communication.process import DeviceProcess
-from communication.multirate import stale_channel
+from communication.multirate import REFERENCE_MAX_AGE, stale_channel, timing_for
 from csv_recording import CsvRecording
 from model.config_io import profile_path, recording_path
 from model.measurements import check_measurements
@@ -274,6 +274,11 @@ class Supervisor:
                     client.ready=True
                     if role == 'meter' or self.recovery.phase:
                         client.failed=False
+                    if role == 'meter' and self.cfg.multirate:
+                        self.samples.clear()
+                        self.last_round = None
+                        self.published_at.clear()
+                        self.emit('scan_cycle', None)
                     if self.recovery.phase:
                         self.recovery.meter_after = self.now()
                     client.serial_off=data['off_confirmed']
@@ -320,7 +325,20 @@ class Supervisor:
                 elif kind=='sample':
                     c=next(c for c in self.cfg.channels if c.channel==data['channel'])
                     t=data['temperature']
-                    self.samples[c.channel]=(c,data['resistance'],t,data['stamp'],data['at'])
+                    prev = self.samples.get(c.channel)
+                    sample_at = data['at']
+                    received_at = self.now()
+                    queue_delay = received_at - sample_at
+                    if self.cfg.multirate and queue_delay > .15:
+                        self.logger.log(f'2700 样本排队延迟 ch={c.channel} queue={queue_delay:.3f}s')
+                    gap_exceeded = None
+                    if (self.cfg.multirate and prev is not None
+                            and self.controls.drive.is_set() and 'drive' in self.clients):
+                        gap = sample_at - prev[4]
+                        limit = REFERENCE_MAX_AGE if c.channel == self.cfg.reference_channel else timing_for(self.cfg).timeout_s
+                        if not 0 <= gap <= limit:
+                            gap_exceeded = (gap, limit)
+                    self.samples[c.channel]=(c,data['resistance'],t,data['stamp'],sample_at)
                     reason=('电阻无效/超出传感器换算范围' if t is None else
                             '温度越限' if not c.min_temperature<=t<c.max_temperature else '')
                     if reason:
@@ -331,13 +349,21 @@ class Supervisor:
                     else:
                         self.measurement_errors.pop(c.channel,None)
                         if c.channel == self.cfg.reference_channel and t is not None:
-                            self.thermal_model.add_temperature(data['at'], t + 273.15)
+                            self.thermal_model.add_temperature(sample_at, t + 273.15)
+                    if gap_exceeded is not None:
+                        gap, limit = gap_exceeded
+                        publish(self, list(self.samples.values()))
+                        self.logger.log(f'2700 采样间隔超时 ch={c.channel} gap={gap:.3f}s limit={limit:.3f}s queue={queue_delay:.3f}s')
+                        self.fault('meter', f'多速率采集通道 {c.channel} 数据超时，停止驱动并重新采集。')
+                        continue
                     if data['last']:
-                        if self.cfg.multirate and stale_channel(self.cfg, self.samples, self.now()) is not None:
+                        stale = stale_channel(self.cfg, self.samples, sample_at) if self.cfg.multirate else None
+                        if stale is not None:
                             # Record real measurements during startup and large
                             # scans without admitting stale data to control.
                             publish(self, list(self.samples.values()))
                             if len(self.samples) == len(self.cfg.channels) and self.controls.drive.is_set():
+                                self.logger.log(f'2700 巡检数据过期 ch={stale} at={sample_at:.3f} queue={queue_delay:.3f}s')
                                 self.fault('meter', '通道巡检用时超过设定超时，已取消驱动，请先单独采集检查各通道间隔。')
                             continue
                         complete_round=[self.samples[c.channel] for c in sorted(self.cfg.channels,key=lambda c:c.channel!=self.cfg.reference_channel) if c.channel in self.samples]
@@ -428,8 +454,15 @@ class Supervisor:
     def check_scan_age(self):
         if not self.cfg.multirate or not self.controls.drive.is_set() or 'drive' not in self.clients:
             return
-        stale = stale_channel(self.cfg, self.samples, self.now())
+        now = self.now()
+        stale = stale_channel(self.cfg, self.samples, now)
         if stale is not None:
+            row = self.samples.get(stale)
+            if row is not None:
+                limit = REFERENCE_MAX_AGE if stale == self.cfg.reference_channel else timing_for(self.cfg).timeout_s
+                self.logger.log(f'2700 通道超时检查 ch={stale} age={now - row[4]:.3f}s limit={limit:.3f}s')
+            else:
+                self.logger.log(f'2700 通道超时检查 ch={stale} missing=True')
             self.fault('meter', f'多速率采集通道 {stale} 数据超时，停止驱动并重新采集。')
 
     def apply_idle_config(self, new_cfg):
@@ -681,9 +714,10 @@ class Supervisor:
             try:
                 if self.before_tick:
                     self.before_tick(self)
-                self.check_scan_age()
                 samples=self.events()
                 self.check_scan_age()
+                if self.cfg.multirate and self.last_round is None:
+                    samples = None
                 if self.recovery.tick():
                     if samples is not None:
                         publish(self,samples)

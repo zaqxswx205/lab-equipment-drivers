@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from app import BASE, App
+from app import App
+from ui.constants import BASE
 from communication.multirate import ColdHeadScan, scan_timing, stale_channel, timing_for
 from core import load_config, save_config
 from instruments.meter2700 import Meter
@@ -27,6 +28,14 @@ def settings():
     cfg.profile_file = 'AI_100K_0W.ini'
     cfg.validate()
     return cfg
+
+
+def multirate_app(folder):
+    home = Path(folder)
+    if not (home/'config.ini').exists():
+        (home/'config.ini').write_bytes((BASE/'config.ini').read_bytes())
+    with patch('ui.app.BASE', home):
+        return App(start_camera=False, start_mqtt=False, no_load_test=True, multirate=True)
 
 
 def scan_times():
@@ -255,8 +264,7 @@ class MultirateTests(TestCase):
 
     def test_period_tracks_channel_count_across_both_slots(self):
         with TemporaryDirectory() as folder:
-            with patch('ui.app.BASE', Path(folder)):
-                app = App(start_camera=False, start_mqtt=False, no_load_home=BASE, multirate=True)
+            app = multirate_app(folder)
             try:
                 app.withdraw()
                 for channel in ('104', '112', '120', '201', '205', '210'):
@@ -278,8 +286,7 @@ class MultirateTests(TestCase):
             cfg = replace(settings(), multirate=False, interval=2., settle=.8, nplc=2.)
             cfg.channels = [c for c in cfg.channels if c.channel == cfg.reference_channel]
             save_config(home/'config.ini', cfg)
-            with patch('ui.app.BASE', home):
-                app = App(start_camera=False, start_mqtt=False, no_load_home=home, multirate=True)
+            app = multirate_app(home)
             try:
                 app.withdraw()
                 self.assertEqual(timing_for(app.collect()).timeout_s, 0.)
@@ -289,8 +296,7 @@ class MultirateTests(TestCase):
 
     def test_poll_keeps_acquisition_cycles_separate_from_device_discovery(self):
         with TemporaryDirectory() as folder:
-            with patch('ui.app.BASE', Path(folder)):
-                app = App(start_camera=False, start_mqtt=False, no_load_home=BASE, multirate=True)
+            app = multirate_app(folder)
             try:
                 app.withdraw()
                 app.controls.start_acquisition()
@@ -325,12 +331,12 @@ class MultirateTests(TestCase):
 
     def test_multirate_window_and_config(self):
         with TemporaryDirectory() as folder:
-            with patch('ui.app.BASE', Path(folder)):
-                app = App(start_camera=False, start_mqtt=False, no_load_home=BASE, multirate=True)
+            app = multirate_app(folder)
             try:
                 app.withdraw()
                 self.assertTrue(app.collect().multirate)
                 self.assertEqual(app.path.name, 'config_multirate.ini')
+                self.assertEqual(app.outlet_path, Path(folder)/'mqtt_outlet.json')
                 self.assertEqual(len(app.profile_table.get_children()), 4)
                 self.assertEqual(str(app.heater_button['state']), 'disabled')
                 self.assertFalse(hasattr(app, 'fast_combo'))
@@ -468,3 +474,331 @@ class MultirateTests(TestCase):
                 stamps = [r[f'通道{ch}采样时间'] for r in rows if r[f'通道{ch}温度(K)']]
                 self.assertEqual(len(stamps), len(set(stamps)))
                 self.assertTrue(1 < len(stamps) < len(rows))
+
+    def test_replay_121742_slow_101_keeps_102_and_103_within_deadlines(self):
+        cfg = replace(settings(), scan_period_s=4.4)
+        plan = ColdHeadScan(cfg)
+        self.assertAlmostEqual(plan.timing.timeout_s, 5.0)
+        readings = {}
+        def step(now, dur, expected_ch):
+            ch, _ = plan.start_read(now)
+            self.assertEqual(ch.channel, expected_ch)
+            end = now + dur
+            readings[ch.channel] = (None, None, None, None, end)
+            plan.finish_read(end)
+            if len(readings) == 3:
+                self.assertIsNone(stale_channel(cfg, readings, end))
+            return end
+
+        # First sweep matching the 12:17:36 - 12:17:40 cadence.
+        t = step(36.185, .857, 101)
+        t = step(t, .883, 102)
+        t = step(t, .897, 103)
+        for _ in range(13):
+            t = step(t, .136, 103)
+        self.assertAlmostEqual(t, 40.590, delta=.05)
+
+        # Next sweep: 101 experiences a 350 ms probe/switch delay (1.172 s) plus 81 ms *IDN?.
+        t = step(40.590, 1.172, 101)
+        now = t + .081
+        ch, _ = plan.start_read(now)
+        self.assertEqual(ch.channel, 102)
+        self.assertEqual(plan.last_decision['reason'], 'guard_deadline')
+        self.assertFalse(plan.last_decision['conflict'])
+        t = now + .880
+        readings[102] = (None, None, None, None, t)
+        plan.finish_read(t)
+        self.assertLess(t - 37.925, 5.0)
+        self.assertIsNone(stale_channel(cfg, readings, t))
+
+        t = step(t, .900, 103)
+        self.assertLess(t - 40.590, 3.4)
+        self.assertIsNone(stale_channel(cfg, readings, t))
+
+    def test_end_of_sweep_stops_repeats_early_when_guard_deadline_is_tight(self):
+        cfg = replace(settings(), scan_period_s=4.4)
+        plan = ColdHeadScan(cfg)
+        # Sweep 1: 101 finishes fast (0.65 s), 102 finishes at 1.55 s, then 103 repeats.
+        # At t=4.35 (< deadline=4.40), another 103 repeat would leave 101 < 0.30 s margin.
+        for start, end, expected in [(0.0, 0.65, 101), (0.65, 1.55, 102), (1.55, 4.35, 103)]:
+            ch, _ = plan.start_read(start)
+            self.assertEqual(ch.channel, expected)
+            plan.finish_read(end)
+        ch, summary = plan.start_read(4.35)
+        self.assertEqual(ch.channel, 101)
+        self.assertIsNotNone(summary)
+        self.assertEqual(plan.last_decision['reason'], 'guard_deadline')
+        self.assertFalse(plan.last_decision['conflict'])
+        self.assertAlmostEqual(plan.deadline, 8.80)
+        plan.finish_read(5.20)
+        self.assertLess(5.20 - 0.65, plan.timing.timeout_s)
+
+    def test_unresolvable_deadline_conflict_marks_conflict_and_stops_drive(self):
+        cfg = replace(settings(), scan_period_s=4.4)
+        plan = ColdHeadScan(cfg)
+        for start, end, expected in [(0.0, 0.85, 101), (0.85, 1.75, 102),
+                                     (1.75, 2.65, 103), (2.65, 4.40, 103)]:
+            self.assertEqual(plan.start_read(start)[0].channel, expected)
+            plan.finish_read(end)
+        # 101 stalls 2.5 s (finishes at 6.90, leaving both 103 and 102 past/over deadline).
+        self.assertEqual(plan.start_read(4.40)[0].channel, 101)
+        plan.finish_read(6.90)
+        ch, _ = plan.start_read(6.90)
+        self.assertEqual(plan.last_decision['reason'], 'deadline_conflict')
+        self.assertTrue(plan.last_decision['conflict'])
+        self.assertIn(ch.channel, (102, 103))
+
+        with TemporaryDirectory() as folder:
+            sup = Supervisor(cfg, Event(), Mock(), simulation=True, output_dir=folder,
+                             controls=RunControls(True, True))
+            try:
+                sup.clients['drive'] = Mock()
+                sup.now = lambda: 6.90
+                sup.samples = {
+                    101: (None, None, None, None, 6.90),
+                    102: (None, None, None, None, 1.75),
+                    103: (None, None, None, None, 4.40),
+                }
+                self.assertEqual(stale_channel(cfg, sup.samples, 6.90), 102)
+                sup.check_scan_age()
+                self.assertTrue(sup.shutdown.drive)
+                self.assertFalse(sup.controls.drive.is_set())
+            finally:
+                sup.logger.close()
+                sup.log_file.close()
+
+    def test_multiguard_cross_sweep_slow_switch_respects_all_deadlines(self):
+        cfg = replace(settings(), scan_period_s=5.9)
+        cfg.channels.extend(replace(cfg.channels[0], channel=n) for n in (104, 105))
+        cfg.validate()
+        plan = ColdHeadScan(cfg)
+        self.assertAlmostEqual(plan.timing.period_s, 5.9)
+        self.assertAlmostEqual(plan.timing.timeout_s, 6.5)
+
+        # Initial sweep (no prior guard deadlines): slow 101 picks reference_early.
+        readings = {}
+        t = 0.0
+        for expected, dur in [(101, 1.3), (103, 0.9), (102, 0.9), (104, 0.9),
+                              (103, 0.9), (105, 0.9), (103, 0.9)]:
+            ch, _ = plan.start_read(t)
+            self.assertEqual(ch.channel, expected)
+            if expected == 103 and len(readings) == 1:
+                self.assertEqual(plan.last_decision['reason'], 'reference_early')
+            t += dur
+            readings[expected] = (None, None, None, None, t)
+            plan.finish_read(t)
+
+        # Second sweep: after 103 repeats to deadline, 101 finishes normally (0.9 s),
+        # then 102 slows down (1.3 s) with 104 deadline approaching -> guard_deadline.
+        t += 0.2
+        for expected, dur in [(101, 0.9), (102, 0.9), (103, 0.9), (104, 1.3), (105, 0.9), (103, 0.9)]:
+            ch, _ = plan.start_read(t)
+            self.assertEqual(ch.channel, expected)
+            if expected == 105:
+                self.assertEqual(plan.last_decision['reason'], 'guard_deadline')
+                self.assertFalse(plan.last_decision['conflict'])
+            t += dur
+            readings[expected] = (None, None, None, None, t)
+            plan.finish_read(t)
+            self.assertIsNone(stale_channel(cfg, readings, t))
+
+    def test_worker_defers_identity_during_guard_group_and_handles_slow_probe(self):
+        import queue
+        from communication.worker import DeviceLoop
+        events, halt, jobs = queue.Queue(), Event(), queue.Queue()
+        cfg = replace(settings(), scan_period_s=4.4, heartbeat_interval=2.0)
+        loop = DeviceLoop('meter', cfg, False, events, halt, Event(), {}, {})
+        device = loop.device = Mock()
+        clock = 0.0
+        timeline = []
+
+        def query(cmd):
+            nonlocal clock
+            timeline.append(('IDN', clock, loop.scan.group_size if loop.scan else None))
+            clock += 0.35  # Slow *IDN? response
+            return 'KEITHLEY INSTRUMENTS INC.,MODEL 2700,123,B10'
+
+        def read(channel, stop):
+            nonlocal clock
+            timeline.append((channel.channel, clock, loop.scan.group_size))
+            if channel.channel == 101 and sum(1 for x in timeline if x[0] == 101) == 2:
+                clock += 1.25  # Trigger scheduling trace on slow switch
+            else:
+                clock += 0.13 if loop.scan.channel == loop.scan.reference and timeline and len(timeline) >= 2 and timeline[-2][0] == 103 else 0.88
+            if sum(1 for x in timeline if x[0] != 'IDN') >= 16:
+                halt.set()
+            return 100., 5.
+
+        device.query.side_effect = query
+        device.read.side_effect = read
+        with patch('communication.worker.time.monotonic', side_effect=lambda: clock):
+            loop.run(jobs)
+
+        # *IDN? must not run when group_size > 0 unless overdue by >= heartbeat_interval.
+        idn_calls = [item for item in timeline if item[0] == 'IDN']
+        self.assertGreaterEqual(len(idn_calls), 2)
+        for _, _, group_size in idn_calls:
+            self.assertEqual(group_size, 0)
+
+        emitted = []
+        while not events.empty():
+            emitted.append(events.get_nowait())
+        traces = [d['text'] for k, d in emitted if k == 'trace' and '2700 调度' in d['text']]
+        self.assertTrue(traces)
+        self.assertIn('reason=', traces[0])
+        self.assertIn('dur=', traces[0])
+
+        # Verify reconnect resets ColdHeadScan state cleanly.
+        loop.scan.last_done[101] = 99.0
+        device.setup.reset_mock()
+        with patch('core.Meter', return_value=device), \
+                patch('communication.worker.time.monotonic', side_effect=lambda: clock):
+            loop.reconnect()
+        self.assertEqual(loop.scan.last_done, {})
+        self.assertIsNone(loop.scan.started)
+
+    def test_supervisor_consumes_fresh_sample_before_age_check_and_catches_late_gap(self):
+        from datetime import datetime
+        cfg = replace(settings(), scan_period_s=4.4)
+        with TemporaryDirectory() as folder:
+            events = []
+            sup = Supervisor(cfg, Event(), lambda k, v: events.append((k, v)),
+                             simulation=True, output_dir=folder,
+                             controls=RunControls(True, True))
+            try:
+                dev = Mock(closing=False, failed=False)
+                drive = Mock(closing=False, failed=False, ready=True, pending={}, setting=0.,
+                             output_on=False, measurement=None, measurement_at=None,
+                             serial_off=False, visual_required=False, off_confirmed=False,
+                             off_requested_at=None)
+                drive.poll.return_value = []
+                sup.clients['meter'] = dev
+                sup.clients['drive'] = drive
+
+                # (a) Sample arrived on time at 14.90 while Supervisor wakes up at 15.05
+                # (past 102's 10.0 + 5.0 = 15.0 deadline). Consuming events() first prevents false fault.
+                sup.samples = {
+                    101: (cfg.channels[0], 100., 5., datetime.now(), 14.0),
+                    102: (cfg.channels[1], 100., 5., datetime.now(), 10.0),
+                    103: (cfg.channels[2], 100., 5., datetime.now(), 13.5),
+                }
+                sup.now = lambda: 15.05
+                dev.poll.return_value = [
+                    ('sample', dict(channel=102, resistance=100., temperature=5.,
+                                    stamp=datetime.now(), at=14.90, last=False)),
+                    ('sample', dict(channel=103, resistance=100., temperature=5.,
+                                    stamp=datetime.now(), at=15.02, last=True)),
+                ]
+                def stop_after_tick(_):
+                    pass
+                with patch.object(sup, 'requests'), patch.object(sup.shutdown, 'tick'), \
+                        patch.object(sup.rollback, 'tick'), patch.object(sup, 'update_outputs'):
+                    sup.clients_original = None
+                    batch = sup.events()
+                    sup.check_scan_age()
+                self.assertIsNotNone(batch)
+                self.assertNotIn('meter', sup.faults)
+                self.assertFalse(sup.shutdown.drive)
+
+                # Verify run() itself processes events() before check_scan_age() so wake-up
+                # after deadline does not fault when a fresh sample is already queued.
+                sup.samples = {
+                    101: (cfg.channels[0], 100., 5., datetime.now(), 14.0),
+                    102: (cfg.channels[1], 100., 5., datetime.now(), 10.0),
+                    103: (cfg.channels[2], 100., 5., datetime.now(), 13.5),
+                }
+                dev.poll.return_value = [
+                    ('sample', dict(channel=102, resistance=100., temperature=5.,
+                                    stamp=datetime.now(), at=14.90, last=False)),
+                ]
+                def clear_on_second_tick(_):
+                    if getattr(sup, '_ran_once', False):
+                        sup.clients.clear()
+                        sup.controls.drive.clear()
+                        sup.controls.acquisition.clear()
+                    sup._ran_once = True
+                sup.before_tick = clear_on_second_tick
+                dev.poll.reset_mock()
+                with patch.object(sup, 'requests'), patch.object(sup, 'update_outputs'), \
+                        patch('session.supervisor.time.sleep'):
+                    # Second tick has empty poll; make samples fresh for second tick
+                    def poll_side_effect():
+                        if dev.poll.call_count == 1:
+                            return [('sample', dict(channel=102, resistance=100., temperature=5.,
+                                                    stamp=datetime.now(), at=14.90, last=False))]
+                        return []
+                    dev.poll.side_effect = poll_side_effect
+                    sup.run()
+                self.assertNotIn('meter', sup.faults)
+                self.assertFalse(sup.shutdown.drive)
+
+                # (b) Genuinely late sample (gap 5.20 > 5.0) is caught inside events().
+                sup2 = Supervisor(cfg, Event(), lambda k, v: events.append((k, v)),
+                                  simulation=True, output_dir=folder,
+                                  controls=RunControls(True, True))
+                try:
+                    sup2.clients['meter'] = dev
+                    sup2.clients['drive'] = drive
+                    sup2.samples = {
+                        101: (cfg.channels[0], 100., 5., datetime.now(), 14.0),
+                        102: (cfg.channels[1], 100., 5., datetime.now(), 10.0),
+                        103: (cfg.channels[2], 100., 5., datetime.now(), 13.5),
+                    }
+                    sup2.last_round = list(sup2.samples.values())
+                    sup2.now = lambda: 15.25
+                    dev.poll.side_effect = None
+                    dev.poll.return_value = [
+                        ('sample', dict(channel=102, resistance=100., temperature=5.,
+                                        stamp=datetime.now(), at=15.20, last=False)),
+                    ]
+                    out = sup2.events()
+                    self.assertIsNone(out)
+                    self.assertIn('meter', sup2.faults)
+                    self.assertTrue(sup2.shutdown.drive)
+                    self.assertFalse(sup2.samples)
+
+                    # (d) Meter reconnected clears stale multirate state.
+                    sup2.samples = {101: (cfg.channels[0], 100., 5., datetime.now(), 14.0)}
+                    sup2.last_round = [sup2.samples[101]]
+                    dev.poll.return_value = [('reconnected', dict(off_confirmed=True))]
+                    sup2.events()
+                    self.assertEqual(sup2.samples, {})
+                    self.assertIsNone(sup2.last_round)
+                finally:
+                    sup2.logger.close()
+                    sup2.log_file.close()
+            finally:
+                sup.logger.close()
+                sup.log_file.close()
+
+    def test_long_run_with_periodic_hiccups_has_no_false_timeouts(self):
+        cfg = replace(settings(), scan_period_s=4.4)
+        plan = ColdHeadScan(cfg)
+        readings = {}
+        now = 0.0
+        prev = None
+        sweep_periods = []
+        for i in range(7500):
+            ch, summary = plan.start_read(now)
+            if summary:
+                sweep_periods.append(summary['period_s'])
+            cid = ch.channel
+            if cid == prev == 103:
+                dur = 0.137
+            else:
+                dur = {101: 0.87, 102: 0.89, 103: 0.90}[cid]
+            # Inject periodic +0.35 s hiccups across channels and occasional 0.08 s *IDN? overhead.
+            if i % 37 == 5 and cid != 103:
+                dur += 0.35
+            elif i % 53 == 11 and cid == 103:
+                dur += 0.35
+            if i % 29 == 3 and plan.group_size == 0:
+                dur += 0.08
+            now += dur
+            readings[cid] = (None, None, None, None, now)
+            plan.finish_read(now)
+            if len(readings) == 3:
+                self.assertIsNone(stale_channel(cfg, readings, now))
+            prev = cid
+        self.assertGreaterEqual(len(sweep_periods), 500)
+        self.assertAlmostEqual(sum(sweep_periods) / len(sweep_periods), 4.4, delta=0.1)

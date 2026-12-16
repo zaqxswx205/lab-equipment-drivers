@@ -1,11 +1,28 @@
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.venv/
+
+# 实验记录与离线分析结果（也覆盖自定义保存目录）
 /session/data/
 /output/
 /tmp/
-/.mqtt_broker_key
-/.mqtt-services/
-/.mqtt-key-*
-/mqtt_outlet.json
+*.csv
+*_communication.txt
+*.log
+
+# 本机设备绑定、凭据及配置
+.mqtt_broker_key*
+.mqtt-services/
+.mqtt-key-*
+mqtt_outlet.json
+mqtt_outlet.tmp
+*.ini.tmp
 /config_no_load.ini
 /config_multirate.ini
+
+# 本机启动快捷方式和实验交接记录
+*.lnk
+/冷头控温项目交接*.md
+Thumbs.db
+desktop.ini

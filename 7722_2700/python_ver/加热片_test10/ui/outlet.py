@@ -15,7 +15,6 @@ from communication.local_broker import USERNAME, installation_password, local_ad
 from communication.broker_service import BrokerService
 from communication.mqtt_outlet import DEVICE, Settings, broker_devices, connection, device_topics, discover, power_cycle
 from model.config import Config
-from ui.constants import BASE
 
 ROLES = {'power_port': '交流驱动 AC', 'heater_port': '加热 DC', 'meter_port': '2700 采集'}
 MODES = {'power_port': 'AC', 'heater_port': 'DC'}
@@ -100,7 +99,7 @@ class OutletMixin:
         self.local_broker = None
         self.broker_error = ''
         self.outlet = Settings(managed=True)
-        self.outlet_path = getattr(self, 'outlet_home', BASE) / 'mqtt_outlet.json'
+        self.outlet_path = self.path.with_name('mqtt_outlet.json')
         self.outlet_password = os.getenv('WPS2_MQTT_PASSWORD', '')
         self.bindings = {}
         self.panel_locations = {}

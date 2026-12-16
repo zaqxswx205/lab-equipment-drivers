@@ -2,7 +2,7 @@
 
 ## 从主目录启动
 
-三种入口共用主目录的代码和设备绑定，分别保存采集配置。无需切换 Git 工作树。
+三种入口共用本目录的代码和设备绑定，分别保存采集配置。程序启动不需要 Git。
 
 | 入口 | 用途 | 本机配置 |
 |---|---|---|
@@ -58,10 +58,10 @@
 
 功能方案的 functional_detail.csv 在处理本次温度前记录已生效的目标功率。因此 control_input_K 是计算该功率时使用的温度，通常对应上一行 temperature_K。nn_delta_3_samples_K 从该输入起算。nn_gate_passed 表示预测通过门槛，对照组也可能为真。pi_base_W 加 nn_trim_W 得到当时的交流功率目标。effective_kp 和 effective_ki 是实际 PI 增益。
 
-从项目目录运行以下命令。参数为原始 100 K 实验明细的路径。脚本只做离线计算。
+从项目目录运行以下命令，将示例文件名替换为本机连续采集的 100 K 实验明细文件名。脚本只做离线计算。
 
 ```powershell
-python -B evaluate_neural_hold.py "C:\Project\lab_equipment_drivers\7722_2700\python_ver\加热片_test10\session\data\20261213_104032_410105_functional_detail.csv" --out "output\neural_eval"
+python -B evaluate_neural_hold.py "session\data\example_functional_detail.csv" --out "output\neural_eval"
 ```
 
 使用末段 7 分钟启动在线学习，最后 4 分钟逐步预测和评分。对照和试验均固定使用这轮记录推算的 Kp 6.45254、调整后的 Ki 0.15。局部回放保留原始轨迹的扰动，对新旧功率差积分，假设其冷头温度贡献按一阶模型衰减。名义灵敏度幅值为 0.00456 K/(s·W)，延迟 1 个采样周期，衰减时间 300 秒。敏感性分析使用 3 组灵敏度、4 组延迟、3 组衰减时间。模型简化了电源跟踪过程，未完整模拟实际调压和通信。原始数据参与过参数选择，结果属于探索性分析，不能替代独立实机验收。

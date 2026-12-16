@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from app import App, BASE
+from app import App
+from ui.constants import BASE
 from core import load_config
 
 
@@ -15,7 +16,7 @@ class IdleCheckTests(TestCase):
         home = Path(tmp.name)
         (home/'config.ini').write_bytes((BASE/'config.ini').read_bytes())
         with patch('ui.app.BASE', home):
-            self.ui = App(start_camera=False, start_mqtt=False, no_load_home=home, multirate=True)
+            self.ui = App(start_camera=False, start_mqtt=False, no_load_test=True, multirate=True)
         app = self.ui
         self.addCleanup(app.destroy)
         app.withdraw()

@@ -239,7 +239,8 @@ class DeviceLoop:
             raise TimeoutError('测试：2700无响应')
         if self.scan:
             previous = self.scan.channel
-            channel, summary = self.scan.start_read(time.monotonic())
+            started = time.monotonic()
+            channel, summary = self.scan.start_read(started)
             if summary:
                 self.emit('scan_cycle', **summary)
             if self.simulation:
@@ -263,6 +264,21 @@ class DeviceLoop:
                                                     if self.scan else self.index == len(self.channels)-1))
         if self.scan:
             self.scan.finish_read(at)
+            duration = at - started
+            decision = self.scan.last_decision
+            nominal = REPEAT_READ_S if previous == channel else SWITCH_READ_S
+            if decision and (decision['conflict']
+                             or decision['reason'] in ('guard_deadline', 'reference_early', 'deadline_conflict')
+                             or duration > nominal + .25):
+                fmt = lambda v: 'None' if v is None else f'{v:.3f}s'
+                self.emit(
+                    'trace',
+                    text=(f"2700 调度 ch={decision['channel']} reason={decision['reason']} "
+                          f"ref_margin={fmt(decision['ref_margin'])} "
+                          f"guard_margin={fmt(decision['guard_margin'])} "
+                          f"alt_margin={fmt(decision['alt_margin'])} "
+                          f"dur={duration:.3f}s conflict={decision['conflict']}"),
+                )
         else:
             self.index = (self.index+1)%len(self.channels)
 
@@ -299,13 +315,17 @@ class DeviceLoop:
                     self.state.update(started=now, operation='sample' if self.role=='meter' else 'heartbeat', timed_out=False)
                     if self.role == 'meter':
                         due = now >= self.next_sample
-                        # Continuous sampling has no idle slot for identity checks.
-                        if (self.scan or not due) and now >= getattr(self, 'next_identity', 0):
+                        next_id = getattr(self, 'next_identity', 0.)
+                        in_guard_group = self.scan is not None and self.scan.group_size > 0
+                        # Keep identity checks enabled, but avoid inserting *IDN? inside
+                        # a guard switching group unless the check is already overdue.
+                        id_due = now >= next_id and (not in_guard_group or now - next_id >= self.cfg.heartbeat_interval)
+                        if (self.scan or not due) and id_due:
                             if not self.simulation:
                                 identity = self.device.query('*IDN?').split(',')
                                 if len(identity)<2 or identity[1].strip().upper() not in ('2700','MODEL 2700'):
                                     raise RuntimeError('2700身份回读无效')
-                            self.next_identity = now+self.cfg.heartbeat_interval
+                            self.next_identity = time.monotonic()+self.cfg.heartbeat_interval
                         if not self.halt.is_set() and (self.scan or due):
                             self.next_sample = now+self.cfg.interval
                             self.sample()

@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from app import App, BASE
+from app import App
+from ui.constants import BASE
 from drive_profile import load_profile
 from stability import HoldWindow
 
@@ -27,7 +28,7 @@ class NoLoadTests(TestCase):
             home = Path(tmp)
             (home/'config.ini').write_bytes((BASE/'config.ini').read_bytes())
             with patch('ui.app.BASE', home):
-                app = App(start_camera=False, start_mqtt=False, no_load_home=home)
+                app = App(start_camera=False, start_mqtt=False, no_load_test=True)
             self.addCleanup(app.destroy)
             app.withdraw()
             self.assertEqual(app.outlet_path, home/'mqtt_outlet.json')
